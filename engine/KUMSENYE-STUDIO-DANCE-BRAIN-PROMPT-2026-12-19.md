@@ -144,6 +144,35 @@ storage.
    dances with their scores — a dance is "learned" when its compare
    score stops improving, and the UI says exactly that, with the number.
 
+### The Seed button (autonomous mining/seeding)
+
+One button: **"▶ Seed the Library"**. Pressing it runs the ENTIRE loop
+hands-free, as a background process the user can watch or walk away from:
+
+- It works through the behavior categories in order, running each
+  category's crawl queries, and for each result: license check → grab →
+  segment → track → grade → convert (hips rule + bend rule + self-check)
+  → perform → compare → one correction round → store the entry (rig +
+  category + scores + gains) in the library. Good entries are SEEDED
+  into the library; rejected sources are logged with their reason and
+  skipped, never retried in the same run.
+- **Live run panel**: current category, current item, station, and a
+  running tally — seeded / rejected / failed, with the reason for each.
+  A **Stop** button halts cleanly after the current item finishes; the
+  run can resume later and skips everything already in the library
+  (dedupe by Archive identifier + segment — the same source is never
+  seeded twice).
+- **Politeness + safety limits, hard-coded**: one download at a time,
+  a pause between items, a per-run item cap the user sets (default 10),
+  and the run stops on its own when the cap is hit or the queries run
+  dry. If archive.org errors or throttles, the run backs off and says
+  so — it never hammers.
+- Storage is the app's own (IndexedDB): the library persists between
+  sessions, and an **Export Library** button downloads the whole
+  database (rigs + scores + log) as one file that loads in the Timeline
+  Room. Seeding while the tab is closed is NOT promised — the panel
+  says the tab must stay open.
+
 ### Rules
 
 - Scores are the product. Never call a dance learned without a compare
