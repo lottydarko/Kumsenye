@@ -1,0 +1,1100 @@
+{
+ "app": "kumsenye-face",
+ "version": 1,
+ "fps": 24,
+ "source": "mouth-speech-test-clip-v2 (Speech: The Function of Gestures, 1950, public domain; closeup segment, MediaPipe Face Landmarker, detected 179/182 frames)",
+ "frames": [
+  {
+   "jawOpen": 0.0011,
+   "mouthWide": 0.1003,
+   "browRaise": 0.0093,
+   "blink": 0.6234
+  },
+  {
+   "jawOpen": 0.0011,
+   "mouthWide": 0.0623,
+   "browRaise": 0.0231,
+   "blink": 0.6414
+  },
+  {
+   "jawOpen": 0.0042,
+   "mouthWide": 0.0202,
+   "browRaise": 0.0288,
+   "blink": 0.6075
+  },
+  {
+   "jawOpen": 0.004,
+   "mouthWide": 0.0004,
+   "browRaise": 0.0097,
+   "blink": 0.4079
+  },
+  {
+   "jawOpen": 0.0077,
+   "mouthWide": 0.0011,
+   "browRaise": 0.0095,
+   "blink": 0.4332
+  },
+  {
+   "jawOpen": 0.0056,
+   "mouthWide": 0.0061,
+   "browRaise": 0.0277,
+   "blink": 0.3507
+  },
+  {
+   "jawOpen": 0.034,
+   "mouthWide": 0.0019,
+   "browRaise": 0.0116,
+   "blink": 0.4462
+  },
+  {
+   "jawOpen": 0.034,
+   "mouthWide": 0.0019,
+   "browRaise": 0.0116,
+   "blink": 0.4462
+  },
+  {
+   "jawOpen": 0.034,
+   "mouthWide": 0.0019,
+   "browRaise": 0.0116,
+   "blink": 0.4462
+  },
+  {
+   "jawOpen": 0.034,
+   "mouthWide": 0.0019,
+   "browRaise": 0.0116,
+   "blink": 0.4462
+  },
+  {
+   "jawOpen": 0.0849,
+   "mouthWide": 0,
+   "browRaise": 0.036,
+   "blink": 0.1398
+  },
+  {
+   "jawOpen": 0.0395,
+   "mouthWide": 0,
+   "browRaise": 0.0205,
+   "blink": 0.1271
+  },
+  {
+   "jawOpen": 0.0428,
+   "mouthWide": 0,
+   "browRaise": 0.0175,
+   "blink": 0.1663
+  },
+  {
+   "jawOpen": 0.0076,
+   "mouthWide": 0.0001,
+   "browRaise": 0.0431,
+   "blink": 0.3438
+  },
+  {
+   "jawOpen": 0.0123,
+   "mouthWide": 0.002,
+   "browRaise": 0.0105,
+   "blink": 0.3645
+  },
+  {
+   "jawOpen": 0.0457,
+   "mouthWide": 0.0018,
+   "browRaise": 0.0022,
+   "blink": 0.3195
+  },
+  {
+   "jawOpen": 0.0509,
+   "mouthWide": 0.0011,
+   "browRaise": 0.0026,
+   "blink": 0.3433
+  },
+  {
+   "jawOpen": 0.1191,
+   "mouthWide": 0,
+   "browRaise": 0.0044,
+   "blink": 0.1684
+  },
+  {
+   "jawOpen": 0.139,
+   "mouthWide": 0.0065,
+   "browRaise": 0.0063,
+   "blink": 0.1874
+  },
+  {
+   "jawOpen": 0.0039,
+   "mouthWide": 0.0087,
+   "browRaise": 0.0022,
+   "blink": 0.2023
+  },
+  {
+   "jawOpen": 0.0035,
+   "mouthWide": 0.008,
+   "browRaise": 0.003,
+   "blink": 0.1891
+  },
+  {
+   "jawOpen": 0.0037,
+   "mouthWide": 0.0063,
+   "browRaise": 0.004,
+   "blink": 0.2267
+  },
+  {
+   "jawOpen": 0.0291,
+   "mouthWide": 0.0018,
+   "browRaise": 0.0053,
+   "blink": 0.1431
+  },
+  {
+   "jawOpen": 0.0054,
+   "mouthWide": 0.0031,
+   "browRaise": 0.0052,
+   "blink": 0.1141
+  },
+  {
+   "jawOpen": 0.0104,
+   "mouthWide": 0.0017,
+   "browRaise": 0.0059,
+   "blink": 0.1052
+  },
+  {
+   "jawOpen": 0.005,
+   "mouthWide": 0.0022,
+   "browRaise": 0.0059,
+   "blink": 0.1284
+  },
+  {
+   "jawOpen": 0.0016,
+   "mouthWide": 0.0045,
+   "browRaise": 0.0065,
+   "blink": 0.2027
+  },
+  {
+   "jawOpen": 0.0022,
+   "mouthWide": 0.0007,
+   "browRaise": 0.0095,
+   "blink": 0.1668
+  },
+  {
+   "jawOpen": 0.0014,
+   "mouthWide": 0.0011,
+   "browRaise": 0.0094,
+   "blink": 0.1642
+  },
+  {
+   "jawOpen": 0.0771,
+   "mouthWide": 0,
+   "browRaise": 0.0178,
+   "blink": 0.1152
+  },
+  {
+   "jawOpen": 0.2269,
+   "mouthWide": 0.0001,
+   "browRaise": 0.0171,
+   "blink": 0.1473
+  },
+  {
+   "jawOpen": 0.0198,
+   "mouthWide": 0.0001,
+   "browRaise": 0.0083,
+   "blink": 0.1217
+  },
+  {
+   "jawOpen": 0.0216,
+   "mouthWide": 0,
+   "browRaise": 0.0099,
+   "blink": 0.1339
+  },
+  {
+   "jawOpen": 0.0064,
+   "mouthWide": 0.0001,
+   "browRaise": 0.0099,
+   "blink": 0.135
+  },
+  {
+   "jawOpen": 0.0072,
+   "mouthWide": 0.001,
+   "browRaise": 0.0065,
+   "blink": 0.1409
+  },
+  {
+   "jawOpen": 0.0131,
+   "mouthWide": 0.0027,
+   "browRaise": 0.0081,
+   "blink": 0.1478
+  },
+  {
+   "jawOpen": 0.0176,
+   "mouthWide": 0.0017,
+   "browRaise": 0.0079,
+   "blink": 0.1296
+  },
+  {
+   "jawOpen": 0.0141,
+   "mouthWide": 0.0022,
+   "browRaise": 0.01,
+   "blink": 0.1443
+  },
+  {
+   "jawOpen": 0.0235,
+   "mouthWide": 0.001,
+   "browRaise": 0.0089,
+   "blink": 0.1331
+  },
+  {
+   "jawOpen": 0.0346,
+   "mouthWide": 0.0006,
+   "browRaise": 0.0072,
+   "blink": 0.1134
+  },
+  {
+   "jawOpen": 0.0227,
+   "mouthWide": 0.0006,
+   "browRaise": 0.0073,
+   "blink": 0.128
+  },
+  {
+   "jawOpen": 0.005,
+   "mouthWide": 0.0039,
+   "browRaise": 0.0115,
+   "blink": 0.1271
+  },
+  {
+   "jawOpen": 0.0077,
+   "mouthWide": 0.0024,
+   "browRaise": 0.0083,
+   "blink": 0.1453
+  },
+  {
+   "jawOpen": 0.1852,
+   "mouthWide": 0.0026,
+   "browRaise": 0.0078,
+   "blink": 0.1806
+  },
+  {
+   "jawOpen": 0.1456,
+   "mouthWide": 0.0034,
+   "browRaise": 0.0072,
+   "blink": 0.1373
+  },
+  {
+   "jawOpen": 0.3,
+   "mouthWide": 0.0137,
+   "browRaise": 0.0131,
+   "blink": 0.1327
+  },
+  {
+   "jawOpen": 0.0055,
+   "mouthWide": 0.0337,
+   "browRaise": 0.0109,
+   "blink": 0.1586
+  },
+  {
+   "jawOpen": 0.0024,
+   "mouthWide": 0.1753,
+   "browRaise": 0.0061,
+   "blink": 0.1422
+  },
+  {
+   "jawOpen": 0.003,
+   "mouthWide": 0.1645,
+   "browRaise": 0.0062,
+   "blink": 0.1483
+  },
+  {
+   "jawOpen": 0.004,
+   "mouthWide": 0.0434,
+   "browRaise": 0.0075,
+   "blink": 0.1361
+  },
+  {
+   "jawOpen": 0.0251,
+   "mouthWide": 0.0012,
+   "browRaise": 0.0103,
+   "blink": 0.1096
+  },
+  {
+   "jawOpen": 0.0243,
+   "mouthWide": 0.0017,
+   "browRaise": 0.0082,
+   "blink": 0.1445
+  },
+  {
+   "jawOpen": 0.0449,
+   "mouthWide": 0.0008,
+   "browRaise": 0.0075,
+   "blink": 0.17
+  },
+  {
+   "jawOpen": 0.0151,
+   "mouthWide": 0.0028,
+   "browRaise": 0.0132,
+   "blink": 0.1122
+  },
+  {
+   "jawOpen": 0.0401,
+   "mouthWide": 0.0022,
+   "browRaise": 0.0063,
+   "blink": 0.1717
+  },
+  {
+   "jawOpen": 0.012,
+   "mouthWide": 0.0049,
+   "browRaise": 0.0116,
+   "blink": 0.1662
+  },
+  {
+   "jawOpen": 0.0085,
+   "mouthWide": 0.0066,
+   "browRaise": 0.0119,
+   "blink": 0.1665
+  },
+  {
+   "jawOpen": 0.0104,
+   "mouthWide": 0.0041,
+   "browRaise": 0.0079,
+   "blink": 0.1877
+  },
+  {
+   "jawOpen": 0.0089,
+   "mouthWide": 0.0153,
+   "browRaise": 0.0067,
+   "blink": 0.1669
+  },
+  {
+   "jawOpen": 0.0109,
+   "mouthWide": 0.0036,
+   "browRaise": 0.0053,
+   "blink": 0.1813
+  },
+  {
+   "jawOpen": 0.0144,
+   "mouthWide": 0.0022,
+   "browRaise": 0.005,
+   "blink": 0.1758
+  },
+  {
+   "jawOpen": 0.0214,
+   "mouthWide": 0.0055,
+   "browRaise": 0.0089,
+   "blink": 0.1731
+  },
+  {
+   "jawOpen": 0.0165,
+   "mouthWide": 0.0028,
+   "browRaise": 0.0178,
+   "blink": 0.5224
+  },
+  {
+   "jawOpen": 0.0199,
+   "mouthWide": 0.0032,
+   "browRaise": 0.0118,
+   "blink": 0.2956
+  },
+  {
+   "jawOpen": 0.0231,
+   "mouthWide": 0.0033,
+   "browRaise": 0.0112,
+   "blink": 0.2908
+  },
+  {
+   "jawOpen": 0.0156,
+   "mouthWide": 0.0043,
+   "browRaise": 0.0089,
+   "blink": 0.1811
+  },
+  {
+   "jawOpen": 0.005,
+   "mouthWide": 0.021,
+   "browRaise": 0.0164,
+   "blink": 0.1661
+  },
+  {
+   "jawOpen": 0.007,
+   "mouthWide": 0.0725,
+   "browRaise": 0.0163,
+   "blink": 0.1416
+  },
+  {
+   "jawOpen": 0.0074,
+   "mouthWide": 0.031,
+   "browRaise": 0.0185,
+   "blink": 0.1341
+  },
+  {
+   "jawOpen": 0.0061,
+   "mouthWide": 0.0406,
+   "browRaise": 0.0213,
+   "blink": 0.2019
+  },
+  {
+   "jawOpen": 0.0421,
+   "mouthWide": 0.0018,
+   "browRaise": 0.008,
+   "blink": 0.3667
+  },
+  {
+   "jawOpen": 0.0506,
+   "mouthWide": 0.0067,
+   "browRaise": 0.0036,
+   "blink": 0.4553
+  },
+  {
+   "jawOpen": 0.0629,
+   "mouthWide": 0.0055,
+   "browRaise": 0.0043,
+   "blink": 0.4302
+  },
+  {
+   "jawOpen": 0.1197,
+   "mouthWide": 0.0029,
+   "browRaise": 0.0046,
+   "blink": 0.4494
+  },
+  {
+   "jawOpen": 0.0675,
+   "mouthWide": 0.0095,
+   "browRaise": 0.0061,
+   "blink": 0.3178
+  },
+  {
+   "jawOpen": 0.0516,
+   "mouthWide": 0.0123,
+   "browRaise": 0.0052,
+   "blink": 0.3292
+  },
+  {
+   "jawOpen": 0.0494,
+   "mouthWide": 0.0211,
+   "browRaise": 0.0055,
+   "blink": 0.3311
+  },
+  {
+   "jawOpen": 0.0146,
+   "mouthWide": 0.0026,
+   "browRaise": 0.0018,
+   "blink": 0.2976
+  },
+  {
+   "jawOpen": 0.0158,
+   "mouthWide": 0.0063,
+   "browRaise": 0.0019,
+   "blink": 0.2728
+  },
+  {
+   "jawOpen": 0.0115,
+   "mouthWide": 0.0022,
+   "browRaise": 0.0016,
+   "blink": 0.4215
+  },
+  {
+   "jawOpen": 0.0097,
+   "mouthWide": 0.0039,
+   "browRaise": 0.0023,
+   "blink": 0.3504
+  },
+  {
+   "jawOpen": 0.0085,
+   "mouthWide": 0.061,
+   "browRaise": 0.0032,
+   "blink": 0.626
+  },
+  {
+   "jawOpen": 0.0104,
+   "mouthWide": 0.0316,
+   "browRaise": 0.0029,
+   "blink": 0.2472
+  },
+  {
+   "jawOpen": 0.0076,
+   "mouthWide": 0.068,
+   "browRaise": 0.007,
+   "blink": 0.1288
+  },
+  {
+   "jawOpen": 0.0064,
+   "mouthWide": 0.0778,
+   "browRaise": 0.0063,
+   "blink": 0.136
+  },
+  {
+   "jawOpen": 0.0221,
+   "mouthWide": 0.0023,
+   "browRaise": 0.0066,
+   "blink": 0.1555
+  },
+  {
+   "jawOpen": 0.0645,
+   "mouthWide": 0.0037,
+   "browRaise": 0.0071,
+   "blink": 0.1098
+  },
+  {
+   "jawOpen": 0.0556,
+   "mouthWide": 0.002,
+   "browRaise": 0.0108,
+   "blink": 0.0987
+  },
+  {
+   "jawOpen": 0.0777,
+   "mouthWide": 0.0016,
+   "browRaise": 0.0108,
+   "blink": 0.0984
+  },
+  {
+   "jawOpen": 0.0945,
+   "mouthWide": 0.0008,
+   "browRaise": 0.0309,
+   "blink": 0.1014
+  },
+  {
+   "jawOpen": 0.0622,
+   "mouthWide": 0.0011,
+   "browRaise": 0.017,
+   "blink": 0.113
+  },
+  {
+   "jawOpen": 0.0649,
+   "mouthWide": 0.0007,
+   "browRaise": 0.0209,
+   "blink": 0.1029
+  },
+  {
+   "jawOpen": 0.0589,
+   "mouthWide": 0.0005,
+   "browRaise": 0.0164,
+   "blink": 0.1015
+  },
+  {
+   "jawOpen": 0.041,
+   "mouthWide": 0.0006,
+   "browRaise": 0.0095,
+   "blink": 0.1113
+  },
+  {
+   "jawOpen": 0.0467,
+   "mouthWide": 0.0004,
+   "browRaise": 0.0107,
+   "blink": 0.102
+  },
+  {
+   "jawOpen": 0.0224,
+   "mouthWide": 0.001,
+   "browRaise": 0.0195,
+   "blink": 0.0776
+  },
+  {
+   "jawOpen": 0.0199,
+   "mouthWide": 0.0013,
+   "browRaise": 0.0287,
+   "blink": 0.0782
+  },
+  {
+   "jawOpen": 0.0251,
+   "mouthWide": 0.0012,
+   "browRaise": 0.0219,
+   "blink": 0.0729
+  },
+  {
+   "jawOpen": 0.0311,
+   "mouthWide": 0.0005,
+   "browRaise": 0.0158,
+   "blink": 0.1069
+  },
+  {
+   "jawOpen": 0.008,
+   "mouthWide": 0.0007,
+   "browRaise": 0.0304,
+   "blink": 0.0662
+  },
+  {
+   "jawOpen": 0.0107,
+   "mouthWide": 0.0006,
+   "browRaise": 0.0295,
+   "blink": 0.0524
+  },
+  {
+   "jawOpen": 0.0352,
+   "mouthWide": 0.0018,
+   "browRaise": 0.0298,
+   "blink": 0.0576
+  },
+  {
+   "jawOpen": 0.1242,
+   "mouthWide": 0.001,
+   "browRaise": 0.0211,
+   "blink": 0.0884
+  },
+  {
+   "jawOpen": 0.0909,
+   "mouthWide": 0.0031,
+   "browRaise": 0.0138,
+   "blink": 0.1013
+  },
+  {
+   "jawOpen": 0.129,
+   "mouthWide": 0.0024,
+   "browRaise": 0.0142,
+   "blink": 0.096
+  },
+  {
+   "jawOpen": 0.0996,
+   "mouthWide": 0.0037,
+   "browRaise": 0.0105,
+   "blink": 0.1038
+  },
+  {
+   "jawOpen": 0.0225,
+   "mouthWide": 0.0029,
+   "browRaise": 0.0065,
+   "blink": 0.5549
+  },
+  {
+   "jawOpen": 0.0085,
+   "mouthWide": 0.0196,
+   "browRaise": 0.005,
+   "blink": 0.2359
+  },
+  {
+   "jawOpen": 0.0196,
+   "mouthWide": 0.0466,
+   "browRaise": 0.0038,
+   "blink": 0.2344
+  },
+  {
+   "jawOpen": 0.0158,
+   "mouthWide": 0.0246,
+   "browRaise": 0.0019,
+   "blink": 0.1855
+  },
+  {
+   "jawOpen": 0.0026,
+   "mouthWide": 0.0843,
+   "browRaise": 0.0022,
+   "blink": 0.2222
+  },
+  {
+   "jawOpen": 0.0022,
+   "mouthWide": 0.0263,
+   "browRaise": 0.0029,
+   "blink": 0.1664
+  },
+  {
+   "jawOpen": 0.0031,
+   "mouthWide": 0.031,
+   "browRaise": 0.0032,
+   "blink": 0.1713
+  },
+  {
+   "jawOpen": 0.0121,
+   "mouthWide": 0.0355,
+   "browRaise": 0.0035,
+   "blink": 0.1907
+  },
+  {
+   "jawOpen": 0.0333,
+   "mouthWide": 0.0181,
+   "browRaise": 0.0027,
+   "blink": 0.1774
+  },
+  {
+   "jawOpen": 0.0106,
+   "mouthWide": 0.0078,
+   "browRaise": 0.0024,
+   "blink": 0.1348
+  },
+  {
+   "jawOpen": 0.0071,
+   "mouthWide": 0.0062,
+   "browRaise": 0.0032,
+   "blink": 0.1165
+  },
+  {
+   "jawOpen": 0.0049,
+   "mouthWide": 0.0122,
+   "browRaise": 0.0015,
+   "blink": 0.1295
+  },
+  {
+   "jawOpen": 0.0059,
+   "mouthWide": 0.0085,
+   "browRaise": 0.0017,
+   "blink": 0.1472
+  },
+  {
+   "jawOpen": 0.0026,
+   "mouthWide": 0.0178,
+   "browRaise": 0.0011,
+   "blink": 0.1448
+  },
+  {
+   "jawOpen": 0.0028,
+   "mouthWide": 0.0137,
+   "browRaise": 0.0014,
+   "blink": 0.1568
+  },
+  {
+   "jawOpen": 0.003,
+   "mouthWide": 0.0066,
+   "browRaise": 0.0017,
+   "blink": 0.1693
+  },
+  {
+   "jawOpen": 0.01,
+   "mouthWide": 0.0089,
+   "browRaise": 0.0014,
+   "blink": 0.1508
+  },
+  {
+   "jawOpen": 0.0112,
+   "mouthWide": 0.0058,
+   "browRaise": 0.0067,
+   "blink": 0.6466
+  },
+  {
+   "jawOpen": 0.0146,
+   "mouthWide": 0.0035,
+   "browRaise": 0.0075,
+   "blink": 0.6629
+  },
+  {
+   "jawOpen": 0.0051,
+   "mouthWide": 0.0192,
+   "browRaise": 0.0015,
+   "blink": 0.4617
+  },
+  {
+   "jawOpen": 0.0011,
+   "mouthWide": 0.0174,
+   "browRaise": 0.0009,
+   "blink": 0.2856
+  },
+  {
+   "jawOpen": 0.0003,
+   "mouthWide": 0.1068,
+   "browRaise": 0.0046,
+   "blink": 0.2648
+  },
+  {
+   "jawOpen": 0.0004,
+   "mouthWide": 0.1976,
+   "browRaise": 0.0026,
+   "blink": 0.3034
+  },
+  {
+   "jawOpen": 0.001,
+   "mouthWide": 0.2023,
+   "browRaise": 0.0037,
+   "blink": 0.6259
+  },
+  {
+   "jawOpen": 0.003,
+   "mouthWide": 0.026,
+   "browRaise": 0.0016,
+   "blink": 0.6
+  },
+  {
+   "jawOpen": 0.0097,
+   "mouthWide": 0.0057,
+   "browRaise": 0.0009,
+   "blink": 0.2164
+  },
+  {
+   "jawOpen": 0.0079,
+   "mouthWide": 0.0042,
+   "browRaise": 0.0007,
+   "blink": 0.204
+  },
+  {
+   "jawOpen": 0.0091,
+   "mouthWide": 0.0087,
+   "browRaise": 0.001,
+   "blink": 0.2268
+  },
+  {
+   "jawOpen": 0.0039,
+   "mouthWide": 0.1115,
+   "browRaise": 0.0012,
+   "blink": 0.2044
+  },
+  {
+   "jawOpen": 0.0032,
+   "mouthWide": 0.013,
+   "browRaise": 0.0037,
+   "blink": 0.1455
+  },
+  {
+   "jawOpen": 0.003,
+   "mouthWide": 0.0107,
+   "browRaise": 0.0026,
+   "blink": 0.1744
+  },
+  {
+   "jawOpen": 0.0016,
+   "mouthWide": 0.0128,
+   "browRaise": 0.0016,
+   "blink": 0.1835
+  },
+  {
+   "jawOpen": 0.007,
+   "mouthWide": 0.0066,
+   "browRaise": 0.0009,
+   "blink": 0.1836
+  },
+  {
+   "jawOpen": 0.0007,
+   "mouthWide": 0.0079,
+   "browRaise": 0.0037,
+   "blink": 0.1213
+  },
+  {
+   "jawOpen": 0.0006,
+   "mouthWide": 0.0259,
+   "browRaise": 0.0037,
+   "blink": 0.128
+  },
+  {
+   "jawOpen": 0.0011,
+   "mouthWide": 0.0162,
+   "browRaise": 0.0035,
+   "blink": 0.1075
+  },
+  {
+   "jawOpen": 0.003,
+   "mouthWide": 0.0091,
+   "browRaise": 0.004,
+   "blink": 0.1178
+  },
+  {
+   "jawOpen": 0.0029,
+   "mouthWide": 0.0479,
+   "browRaise": 0.0049,
+   "blink": 0.0985
+  },
+  {
+   "jawOpen": 0.0021,
+   "mouthWide": 0.0209,
+   "browRaise": 0.0046,
+   "blink": 0.122
+  },
+  {
+   "jawOpen": 0.0037,
+   "mouthWide": 0.0139,
+   "browRaise": 0.003,
+   "blink": 0.1253
+  },
+  {
+   "jawOpen": 0.005,
+   "mouthWide": 0.0109,
+   "browRaise": 0.0027,
+   "blink": 0.114
+  },
+  {
+   "jawOpen": 0.0016,
+   "mouthWide": 0.0965,
+   "browRaise": 0.004,
+   "blink": 0.1339
+  },
+  {
+   "jawOpen": 0.0021,
+   "mouthWide": 0.0907,
+   "browRaise": 0.0046,
+   "blink": 0.1194
+  },
+  {
+   "jawOpen": 0.0015,
+   "mouthWide": 0.0643,
+   "browRaise": 0.0086,
+   "blink": 0.0909
+  },
+  {
+   "jawOpen": 0.0021,
+   "mouthWide": 0.131,
+   "browRaise": 0.0119,
+   "blink": 0.1382
+  },
+  {
+   "jawOpen": 0.0044,
+   "mouthWide": 0.0427,
+   "browRaise": 0.0063,
+   "blink": 0.3072
+  },
+  {
+   "jawOpen": 0.0034,
+   "mouthWide": 0.0225,
+   "browRaise": 0.0059,
+   "blink": 0.3554
+  },
+  {
+   "jawOpen": 0.0028,
+   "mouthWide": 0.044,
+   "browRaise": 0.0071,
+   "blink": 0.3895
+  },
+  {
+   "jawOpen": 0.0047,
+   "mouthWide": 0.0449,
+   "browRaise": 0.0052,
+   "blink": 0.4884
+  },
+  {
+   "jawOpen": 0.0041,
+   "mouthWide": 0.0451,
+   "browRaise": 0.0034,
+   "blink": 0.3792
+  },
+  {
+   "jawOpen": 0.0035,
+   "mouthWide": 0.0455,
+   "browRaise": 0.0046,
+   "blink": 0.417
+  },
+  {
+   "jawOpen": 0.0029,
+   "mouthWide": 0.073,
+   "browRaise": 0.0048,
+   "blink": 0.4309
+  },
+  {
+   "jawOpen": 0.0072,
+   "mouthWide": 0.1064,
+   "browRaise": 0.0052,
+   "blink": 0.4076
+  },
+  {
+   "jawOpen": 0.0015,
+   "mouthWide": 0.1045,
+   "browRaise": 0.0036,
+   "blink": 0.2453
+  },
+  {
+   "jawOpen": 0.0014,
+   "mouthWide": 0.0944,
+   "browRaise": 0.0026,
+   "blink": 0.2678
+  },
+  {
+   "jawOpen": 0.001,
+   "mouthWide": 0.0532,
+   "browRaise": 0.0031,
+   "blink": 0.3837
+  },
+  {
+   "jawOpen": 0.0011,
+   "mouthWide": 0.1086,
+   "browRaise": 0.0069,
+   "blink": 0.2558
+  },
+  {
+   "jawOpen": 0.0026,
+   "mouthWide": 0.0279,
+   "browRaise": 0.004,
+   "blink": 0.3189
+  },
+  {
+   "jawOpen": 0.0018,
+   "mouthWide": 0.0489,
+   "browRaise": 0.0034,
+   "blink": 0.3532
+  },
+  {
+   "jawOpen": 0.0726,
+   "mouthWide": 0.0196,
+   "browRaise": 0.0022,
+   "blink": 0.3499
+  },
+  {
+   "jawOpen": 0.047,
+   "mouthWide": 0.014,
+   "browRaise": 0.0027,
+   "blink": 0.3871
+  },
+  {
+   "jawOpen": 0.0057,
+   "mouthWide": 0.0528,
+   "browRaise": 0.0021,
+   "blink": 0.3749
+  },
+  {
+   "jawOpen": 0.0064,
+   "mouthWide": 0.0751,
+   "browRaise": 0.0023,
+   "blink": 0.358
+  },
+  {
+   "jawOpen": 0.013,
+   "mouthWide": 0.0085,
+   "browRaise": 0.004,
+   "blink": 0.6516
+  },
+  {
+   "jawOpen": 0.1676,
+   "mouthWide": 0.0085,
+   "browRaise": 0.0029,
+   "blink": 0.497
+  },
+  {
+   "jawOpen": 0.1783,
+   "mouthWide": 0.0058,
+   "browRaise": 0.01,
+   "blink": 0.1649
+  },
+  {
+   "jawOpen": 0.1344,
+   "mouthWide": 0.0018,
+   "browRaise": 0.0083,
+   "blink": 0.1764
+  },
+  {
+   "jawOpen": 0.1759,
+   "mouthWide": 0.0098,
+   "browRaise": 0.006,
+   "blink": 0.1554
+  },
+  {
+   "jawOpen": 0.1137,
+   "mouthWide": 0.0126,
+   "browRaise": 0.0079,
+   "blink": 0.1397
+  },
+  {
+   "jawOpen": 0.0246,
+   "mouthWide": 0.03,
+   "browRaise": 0.003,
+   "blink": 0.1365
+  },
+  {
+   "jawOpen": 0.0214,
+   "mouthWide": 0.0598,
+   "browRaise": 0.0037,
+   "blink": 0.143
+  },
+  {
+   "jawOpen": 0.0054,
+   "mouthWide": 0.0497,
+   "browRaise": 0.0049,
+   "blink": 0.1506
+  },
+  {
+   "jawOpen": 0.0056,
+   "mouthWide": 0.2222,
+   "browRaise": 0.0031,
+   "blink": 0.1443
+  },
+  {
+   "jawOpen": 0.014,
+   "mouthWide": 0.0675,
+   "browRaise": 0.0009,
+   "blink": 0.551
+  },
+  {
+   "jawOpen": 0.015,
+   "mouthWide": 0.057,
+   "browRaise": 0.0009,
+   "blink": 0.5732
+  },
+  {
+   "jawOpen": 0.3356,
+   "mouthWide": 0.2714,
+   "browRaise": 0.0018,
+   "blink": 0.5564
+  }
+ ]
+}
