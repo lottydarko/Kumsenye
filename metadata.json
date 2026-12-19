@@ -1,0 +1,6 @@
+{
+  "name": "Kumsenye Timeline Room",
+  "description": "Dialogue-first 24 fps timeline authoring room for Kumsenye with premade cast head library, kumsenye-face rig binding, bone-driver verification, and kumsenye-project JSON export.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

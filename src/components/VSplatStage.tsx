@@ -1,0 +1,1974 @@
+import { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import {
+  Quat,
+  SplatClip,
+  SplatClipLoader,
+  SplatEngine,
+  VSplatLoader,
+  type Armature,
+  type Pose,
+  type SplatCharacter,
+} from '@viggle/splat-engine-three';
+import { AlertTriangle, FileBox, Film, Upload } from 'lucide-react';
+import { DRIVER_GAIN, JAW_HARD_CAP_DEG, JAW_WORKING_MAX_DEG } from '../types/kumsenye';
+import type { CastHead, FaceFrame } from '../types/kumsenye';
+
+export type StageCameraMode = 'body' | 'face';
+
+export interface MuscleMapConfig {
+  eyeYawGain: number;
+  eyePitchGain: number;
+  blinkGain: number;
+  lowerLidGain: number;
+  invertEyeX: boolean;
+  invertEyeY: boolean;
+  invertBlink: boolean;
+  eyeAxisMode: 'yz' | 'xz' | 'yx';
+  lidAxisMode: 'z' | 'x' | 'y';
+}
+
+export const DEFAULT_MUSCLE_MAP: MuscleMapConfig = {
+  eyeYawGain: 1.0,
+  eyePitchGain: 1.0,
+  blinkGain: 1.0,
+  lowerLidGain: 1.0,
+  invertEyeX: false,
+  invertEyeY: false,
+  invertBlink: false,
+  eyeAxisMode: 'yz',
+  lidAxisMode: 'z',
+};
+
+export interface VSplatAssetReport {
+  loaded: boolean;
+  sourceLabel: string | null;
+  totalBones: number;
+  facialBones: number;
+  facialBoneNames: string[];
+  matchedDriverBones: number;
+  missingDriverBones: string[];
+  idleLoaded: boolean;
+  idleLabel: string | null;
+  idleFrames: number;
+  idleBones: number;
+  idleChannels: number;
+  error: string | null;
+}
+
+export const EMPTY_VSPLAT_REPORT: VSplatAssetReport = {
+  loaded: false,
+  sourceLabel: null,
+  totalBones: 0,
+  facialBones: 0,
+  facialBoneNames: [],
+  matchedDriverBones: 0,
+  missingDriverBones: [],
+  idleLoaded: false,
+  idleLabel: null,
+  idleFrames: 0,
+  idleBones: 0,
+  idleChannels: 0,
+  error: null,
+};
+
+interface ResolvedDriverIndices {
+  jaw: number;
+  lowerLipRot: number;
+  cornerL: number;
+  cornerR: number;
+  browsInMid: number[];
+  browsOut: number[];
+  eyelidLA: number;
+  eyelidRA: number;
+  eyelidLB: number;
+  eyelidRB: number;
+  // Optional composite smile / lip contortion bones (resolved if present in rigBoneNames, never warned if absent)
+  lipUpper: number;
+  lipLower: number;
+  lipUpperOuterL: number;
+  lipUpperOuterR: number;
+  lipLowerOuterL: number;
+  lipLowerOuterR: number;
+  cheekLift: number[];
+  // Full facial muscle & eye tracking bone groups (optional, resolved strictly via rigBoneNames)
+  eyeL: number;
+  eyeR: number;
+  eyelidLowerL: number[];
+  eyelidLowerR: number[];
+  browsInMidL: number[];
+  browsInMidR: number[];
+  browsOutL: number;
+  browsOutR: number;
+  cheekLiftL: number[];
+  cheekLiftR: number[];
+  noseMuscles: number[];
+  chin: number;
+  matchedCount: number;
+  missingNames: string[];
+  facialBoneNames: string[];
+}
+
+const REQUIRED_BONES = [
+  'FACIAL_C_Jaw',
+  'FACIAL_C_LowerLipRotation',
+  'FACIAL_L_LipCorner',
+  'FACIAL_R_LipCorner',
+  'FACIAL_L_ForeheadIn',
+  'FACIAL_L_ForeheadMid',
+  'FACIAL_L_ForeheadOut',
+  'FACIAL_R_ForeheadIn',
+  'FACIAL_R_ForeheadMid',
+  'FACIAL_R_ForeheadOut',
+  'FACIAL_L_EyelidUpperA',
+  'FACIAL_R_EyelidUpperA',
+  'FACIAL_L_EyelidUpperB',
+  'FACIAL_R_EyelidUpperB',
+] as const;
+
+/**
+ * Resolves all facial driver indices strictly from armature.rigBoneNames (never boneNames).
+ */
+function resolveFacialDriverIndices(armature: Armature): ResolvedDriverIndices {
+  const names = armature.rigBoneNames;
+  const idx = (name: string) => names.indexOf(name);
+
+  const jaw = idx('FACIAL_C_Jaw');
+  const lowerLipRot = idx('FACIAL_C_LowerLipRotation');
+  const cornerL = idx('FACIAL_L_LipCorner');
+  const cornerR = idx('FACIAL_R_LipCorner');
+  const bLIn = idx('FACIAL_L_ForeheadIn');
+  const bLMid = idx('FACIAL_L_ForeheadMid');
+  const bLOut = idx('FACIAL_L_ForeheadOut');
+  const bRIn = idx('FACIAL_R_ForeheadIn');
+  const bRMid = idx('FACIAL_R_ForeheadMid');
+  const bROut = idx('FACIAL_R_ForeheadOut');
+  const eyelidLA = idx('FACIAL_L_EyelidUpperA');
+  const eyelidRA = idx('FACIAL_R_EyelidUpperA');
+  const eyelidLB = idx('FACIAL_L_EyelidUpperB');
+  const eyelidRB = idx('FACIAL_R_EyelidUpperB');
+
+  const lipUpper = idx('FACIAL_C_LipUpper');
+  const lipLower = idx('FACIAL_C_LipLower');
+  const lipUpperOuterL = idx('FACIAL_L_LipUpperOuter');
+  const lipUpperOuterR = idx('FACIAL_R_LipUpperOuter');
+  const lipLowerOuterL = idx('FACIAL_L_LipLowerOuter');
+  const lipLowerOuterR = idx('FACIAL_R_LipLowerOuter');
+
+  const cheekNamesL = [
+    'FACIAL_L_CheekOuter',
+    'FACIAL_L_CheekInner',
+    'FACIAL_L_CheekLower',
+    'FACIAL_L_NasolabialBulge',
+    'FACIAL_L_LipCornerPuller',
+  ];
+  const cheekNamesR = [
+    'FACIAL_R_CheekOuter',
+    'FACIAL_R_CheekInner',
+    'FACIAL_R_CheekLower',
+    'FACIAL_R_NasolabialBulge',
+    'FACIAL_R_LipCornerPuller',
+  ];
+  const cheekLiftL = cheekNamesL.map(idx).filter((i) => i >= 0);
+  const cheekLiftR = cheekNamesR.map(idx).filter((i) => i >= 0);
+  const cheekLift = [...cheekLiftL, ...cheekLiftR];
+
+  const eyeL = idx('FACIAL_L_Eye');
+  const eyeR = idx('FACIAL_R_Eye');
+  const eyelidLowerL = ['FACIAL_L_EyelidLowerA', 'FACIAL_L_EyelidLowerB']
+    .map(idx)
+    .filter((i) => i >= 0);
+  const eyelidLowerR = ['FACIAL_R_EyelidLowerA', 'FACIAL_R_EyelidLowerB']
+    .map(idx)
+    .filter((i) => i >= 0);
+  const noseMuscles = [
+    'FACIAL_L_Nostril',
+    'FACIAL_R_Nostril',
+    'FACIAL_L_NoseWrinkler',
+    'FACIAL_R_NoseWrinkler',
+    'FACIAL_C_Nose',
+  ]
+    .map(idx)
+    .filter((i) => i >= 0);
+  const chin = idx('FACIAL_C_Chin');
+
+  const missingNames = REQUIRED_BONES.filter((n) => idx(n) < 0);
+  const facialBoneNames = names.filter((n) => n.startsWith('FACIAL_'));
+
+  return {
+    jaw,
+    lowerLipRot,
+    cornerL,
+    cornerR,
+    browsInMid: [bLIn, bLMid, bRIn, bRMid].filter((i) => i >= 0),
+    browsOut: [bLOut, bROut].filter((i) => i >= 0),
+    eyelidLA,
+    eyelidRA,
+    eyelidLB,
+    eyelidRB,
+    lipUpper,
+    lipLower,
+    lipUpperOuterL,
+    lipUpperOuterR,
+    lipLowerOuterL,
+    lipLowerOuterR,
+    cheekLift,
+    eyeL,
+    eyeR,
+    eyelidLowerL,
+    eyelidLowerR,
+    browsInMidL: [bLIn, bLMid].filter((i) => i >= 0),
+    browsInMidR: [bRIn, bRMid].filter((i) => i >= 0),
+    browsOutL: bLOut,
+    browsOutR: bROut,
+    cheekLiftL,
+    cheekLiftR,
+    noseMuscles,
+    chin,
+    matchedCount: REQUIRED_BONES.length - missingNames.length,
+    missingNames,
+    facialBoneNames,
+  };
+}
+
+// Reusable scratch math helpers (zero per-frame allocations inside poseModifier or animate)
+const _qJaw = new Quat();
+const _qBlink = new Quat();
+const _qEye = new Quat();
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vCL = new THREE.Vector3();
+const _vCR = new THREE.Vector3();
+const _vUC = new THREE.Vector3();
+const _vLC = new THREE.Vector3();
+const _vUL = new THREE.Vector3();
+const _vUR = new THREE.Vector3();
+const _vLL = new THREE.Vector3();
+const _vLR = new THREE.Vector3();
+const _vAxisR = new THREE.Vector3();
+const _vAxisU = new THREE.Vector3();
+const _vAxisF = new THREE.Vector3();
+const _vMid = new THREE.Vector3();
+const _vPt = new THREE.Vector3();
+const _vPt2 = new THREE.Vector3();
+const _vHeadTop = new THREE.Vector3();
+const _vHeadBot = new THREE.Vector3();
+
+/** Real anatomical mouth & facial bone-mesh edge pairs filtered dynamically by rigBoneNames */
+const RIG_BONE_MESH_EDGES: readonly (readonly [string, string])[] = [
+  // Primary jaw & lip-parity hinge
+  ['FACIAL_C_Jaw', 'FACIAL_C_LowerLipRotation'],
+  ['FACIAL_C_LowerLipRotation', 'FACIAL_C_LipLower'],
+  ['FACIAL_C_Jaw', 'FACIAL_C_Chin'],
+  ['FACIAL_C_LipLower', 'FACIAL_C_Chin'],
+  // Outer vermilion lip loop
+  ['FACIAL_L_LipCorner', 'FACIAL_L_LipUpperOuter'],
+  ['FACIAL_L_LipUpperOuter', 'FACIAL_C_LipUpper'],
+  ['FACIAL_C_LipUpper', 'FACIAL_R_LipUpperOuter'],
+  ['FACIAL_R_LipUpperOuter', 'FACIAL_R_LipCorner'],
+  ['FACIAL_R_LipCorner', 'FACIAL_R_LipLowerOuter'],
+  ['FACIAL_R_LipLowerOuter', 'FACIAL_C_LipLower'],
+  ['FACIAL_C_LipLower', 'FACIAL_L_LipLowerOuter'],
+  ['FACIAL_L_LipLowerOuter', 'FACIAL_L_LipCorner'],
+  // Direct fallback lip loop when outer bones are absent
+  ['FACIAL_L_LipCorner', 'FACIAL_C_LipUpper'],
+  ['FACIAL_C_LipUpper', 'FACIAL_R_LipCorner'],
+  ['FACIAL_R_LipCorner', 'FACIAL_C_LipLower'],
+  ['FACIAL_C_LipLower', 'FACIAL_L_LipCorner'],
+  // Mandibular jaw strut & corner suspension
+  ['FACIAL_C_Jaw', 'FACIAL_L_LipCorner'],
+  ['FACIAL_C_Jaw', 'FACIAL_R_LipCorner'],
+  ['FACIAL_C_Jaw', 'FACIAL_L_Jawline'],
+  ['FACIAL_C_Jaw', 'FACIAL_R_Jawline'],
+  ['FACIAL_L_LipCorner', 'FACIAL_L_LipCornerPuller'],
+  ['FACIAL_R_LipCorner', 'FACIAL_R_LipCornerPuller'],
+  ['FACIAL_L_LipCorner', 'FACIAL_L_CheekOuter'],
+  ['FACIAL_R_LipCorner', 'FACIAL_R_CheekOuter'],
+  ['FACIAL_L_LipCorner', 'FACIAL_L_CheekLower'],
+  ['FACIAL_R_LipCorner', 'FACIAL_R_CheekLower'],
+  ['FACIAL_L_LipUpperOuter', 'FACIAL_L_NasolabialBulge'],
+  ['FACIAL_R_LipUpperOuter', 'FACIAL_R_NasolabialBulge'],
+  ['FACIAL_L_NasolabialBulge', 'FACIAL_L_CheekInner'],
+  ['FACIAL_R_NasolabialBulge', 'FACIAL_R_CheekInner'],
+  // Upper facial brow ridge reference arch
+  ['FACIAL_L_ForeheadOut', 'FACIAL_L_ForeheadMid'],
+  ['FACIAL_L_ForeheadMid', 'FACIAL_L_ForeheadIn'],
+  ['FACIAL_L_ForeheadIn', 'FACIAL_R_ForeheadIn'],
+  ['FACIAL_R_ForeheadIn', 'FACIAL_R_ForeheadMid'],
+  ['FACIAL_R_ForeheadMid', 'FACIAL_R_ForeheadOut'],
+  // Orbital eye muscle rings & lid suspension
+  ['FACIAL_L_EyelidUpperA', 'FACIAL_L_EyelidUpperB'],
+  ['FACIAL_R_EyelidUpperA', 'FACIAL_R_EyelidUpperB'],
+  ['FACIAL_L_EyelidLowerA', 'FACIAL_L_EyelidLowerB'],
+  ['FACIAL_R_EyelidLowerA', 'FACIAL_R_EyelidLowerB'],
+  ['FACIAL_L_Eye', 'FACIAL_L_EyelidUpperA'],
+  ['FACIAL_R_Eye', 'FACIAL_R_EyelidUpperA'],
+  ['FACIAL_L_EyelidLowerA', 'FACIAL_L_CheekInner'],
+  ['FACIAL_R_EyelidLowerA', 'FACIAL_R_CheekInner'],
+  // Nasal bridge & levator labii muscle struts
+  ['FACIAL_C_Nose', 'FACIAL_L_Nostril'],
+  ['FACIAL_C_Nose', 'FACIAL_R_Nostril'],
+  ['FACIAL_L_Nostril', 'FACIAL_L_NasolabialBulge'],
+  ['FACIAL_R_Nostril', 'FACIAL_R_NasolabialBulge'],
+  ['FACIAL_L_NoseWrinkler', 'FACIAL_L_ForeheadIn'],
+  ['FACIAL_R_NoseWrinkler', 'FACIAL_R_ForeheadIn'],
+];
+
+const LIP_RIBBON_COLS = 16; // 17 vertices across upper & lower Catmull-Rom lip splines
+const LIP_RIBBON_ROWS = 2; // inner edge + outer vermilion border
+
+function buildLipMeshIndices(): Uint16Array {
+  const idx: number[] = [];
+  const stride = LIP_RIBBON_COLS + 1;
+  // Upper ribbon: vertices [0 .. stride-1] (outer) and [stride .. 2*stride-1] (inner)
+  for (let c = 0; c < LIP_RIBBON_COLS; c += 1) {
+    const o0 = c;
+    const o1 = c + 1;
+    const i0 = stride + c;
+    const i1 = stride + c + 1;
+    idx.push(o0, o1, i1, o0, i1, i0);
+  }
+  // Lower ribbon: vertices [2*stride .. 3*stride-1] (inner) and [3*stride .. 4*stride-1] (outer)
+  const base = stride * LIP_RIBBON_ROWS;
+  for (let c = 0; c < LIP_RIBBON_COLS; c += 1) {
+    const i0 = base + c;
+    const i1 = base + c + 1;
+    const o0 = base + stride + c;
+    const o1 = base + stride + c + 1;
+    idx.push(i0, i1, o1, i0, o1, o0);
+  }
+  return new Uint16Array(idx);
+}
+
+function buildLipWireIndices(): Uint16Array {
+  const idx: number[] = [];
+  const stride = LIP_RIBBON_COLS + 1;
+  const pushStrip = (r0: number, r1: number) => {
+    for (let c = 0; c < LIP_RIBBON_COLS; c += 1) {
+      idx.push(r0 + c, r0 + c + 1);
+      idx.push(r1 + c, r1 + c + 1);
+      idx.push(r0 + c, r1 + c);
+      if (c === LIP_RIBBON_COLS - 1) idx.push(r0 + c + 1, r1 + c + 1);
+    }
+  };
+  pushStrip(0, stride);
+  pushStrip(stride * 2, stride * 3);
+  return new Uint16Array(idx);
+}
+
+/**
+ * Zero-allocation 5-point Catmull-Rom spline evaluator across
+ * [p0=cornerL, p1=outerL, p2=center, p3=outerR, p4=cornerR].
+ */
+function evalCatmullRom5(
+  t: number,
+  p0: THREE.Vector3,
+  p1: THREE.Vector3,
+  p2: THREE.Vector3,
+  p3: THREE.Vector3,
+  p4: THREE.Vector3,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const clamped = Math.max(0, Math.min(1, t));
+  const scaled = clamped * 4;
+  const seg = Math.min(3, Math.floor(scaled));
+  const u = scaled - seg;
+  const u2 = u * u;
+  const u3 = u2 * u;
+
+  let a: THREE.Vector3;
+  let b: THREE.Vector3;
+  let c: THREE.Vector3;
+  let d: THREE.Vector3;
+  if (seg === 0) {
+    a = p0; b = p0; c = p1; d = p2;
+  } else if (seg === 1) {
+    a = p0; b = p1; c = p2; d = p3;
+  } else if (seg === 2) {
+    a = p1; b = p2; c = p3; d = p4;
+  } else {
+    a = p2; b = p3; c = p4; d = p4;
+  }
+
+  out.set(
+    0.5 * ((2 * b.x) + (-a.x + c.x) * u + (2 * a.x - 5 * b.x + 4 * c.x - d.x) * u2 + (-a.x + 3 * b.x - 3 * c.x + d.x) * u3),
+    0.5 * ((2 * b.y) + (-a.y + c.y) * u + (2 * a.y - 5 * b.y + 4 * c.y - d.y) * u2 + (-a.y + 3 * b.y - 3 * c.y + d.y) * u3),
+    0.5 * ((2 * b.z) + (-a.z + c.z) * u + (2 * a.z - 5 * b.z + 4 * c.z - d.z) * u2 + (-a.z + 3 * b.z - 3 * c.z + d.z) * u3)
+  );
+  return out;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+/**
+ * Exact Kumsenye facial driving contract applied via armature.poseModifier ONLY:
+ * - Jaw pair (FACIAL_C_Jaw + FACIAL_C_LowerLipRotation): identical local Z rotation,
+ *   -(jawOpen * 12° * gain) hard-capped at -15° (gain defaults to 2.0)
+ * - Lip corners (FACIAL_L/R_LipCorner): ∓7 mm full scale
+ * - Brows (ForeheadIn/Mid/Out): local -X, 8 mm full scale (0.72 outer arch falloff)
+ * - Blink (FACIAL_L/R_EyelidUpperA/B): wired on local Z from rigBoneNames
+ */
+function applyKumsenyeFacePose(
+  pose: Pose,
+  indices: ResolvedDriverIndices,
+  sample: FaceFrame,
+  gain: number,
+  unitScale: number,
+  extras?: {
+    blinkLeft?: number;
+    blinkRight?: number;
+    pucker?: number;
+    browDown?: number;
+    eyeWide?: number;
+    smile?: number;
+    cheekRaise?: number;
+    lipLiftLeft?: number;
+    lipLiftRight?: number;
+    lipTwist?: number;
+    lipProtrusion?: number;
+    upperBow?: number;
+    lipOffsetY?: number;
+    lipOffsetZ?: number;
+    gazeX?: number;
+    gazeY?: number;
+    browRaiseLeft?: number;
+    browRaiseRight?: number;
+    cheekSquintLeft?: number;
+    cheekSquintRight?: number;
+    noseSneer?: number;
+    jawShift?: number;
+    mouthFunnel?: number;
+    mouthPress?: number;
+    mouthRoll?: number;
+    muscleMap?: MuscleMapConfig;
+  }
+): void {
+  const jawOpen = Math.max(0, Number.isFinite(sample.jawOpen) ? sample.jawOpen : 0);
+  const mouthWide = clamp(Number.isFinite(sample.mouthWide) ? sample.mouthWide : 0, 0, 1);
+  const browRaise = clamp(Number.isFinite(sample.browRaise) ? sample.browRaise : 0, 0, 1);
+  const blinkL = clamp(
+    Number.isFinite(extras?.blinkLeft) ? (extras!.blinkLeft as number) : sample.blink,
+    0,
+    1
+  );
+  const blinkR = clamp(
+    Number.isFinite(extras?.blinkRight) ? (extras!.blinkRight as number) : sample.blink,
+    0,
+    1
+  );
+  const pucker = clamp(extras?.pucker ?? 0, 0, 1);
+  const browDown = clamp(extras?.browDown ?? 0, 0, 1);
+  const eyeWide = clamp(extras?.eyeWide ?? 0, 0, 1);
+  const smile = clamp(extras?.smile ?? mouthWide, 0, 1);
+  const cheekRaise = clamp(extras?.cheekRaise ?? smile * 0.65, 0, 1);
+  const liftL = clamp(extras?.lipLiftLeft ?? smile, -1, 1);
+  const liftR = clamp(extras?.lipLiftRight ?? smile, -1, 1);
+  const lipTwist = clamp(extras?.lipTwist ?? 0, -1, 1);
+  const lipProtrusion = clamp(extras?.lipProtrusion ?? pucker * 0.6, 0, 1);
+  const upperBow = clamp(extras?.upperBow ?? 0, -1, 1);
+  const gazeX = clamp(extras?.gazeX ?? 0, -1, 1);
+  const gazeY = clamp(extras?.gazeY ?? 0, -1, 1);
+  const browRaiseL = clamp(extras?.browRaiseLeft ?? browRaise, 0, 1);
+  const browRaiseR = clamp(extras?.browRaiseRight ?? browRaise, 0, 1);
+  const cheekSquintL = clamp(extras?.cheekSquintLeft ?? cheekRaise, 0, 1);
+  const cheekSquintR = clamp(extras?.cheekSquintRight ?? cheekRaise, 0, 1);
+  const noseSneer = clamp(extras?.noseSneer ?? 0, 0, 1);
+  const jawShift = clamp(extras?.jawShift ?? 0, -1, 1);
+  const mouthFunnel = clamp(extras?.mouthFunnel ?? 0, 0, 1);
+  const mouthPress = clamp(extras?.mouthPress ?? 0, 0, 1);
+  const mouthRoll = clamp(extras?.mouthRoll ?? 0, 0, 1);
+  const offY = clamp(extras?.lipOffsetY ?? 0, -6, 6) * 0.001 * unitScale;
+  const offZ = clamp(extras?.lipOffsetZ ?? 0, -6, 6) * 0.001 * unitScale;
+
+  // 1. Jaw + LowerLipRotation parity, local Z negative opens, -(jawOpen * 12° * gain), capped at -15°
+  // Optional subtle lateral jaw shift (jawShift) applied only on Jaw yaw when active
+  const jawDeg = Math.max(JAW_HARD_CAP_DEG, Math.min(0, -(jawOpen * JAW_WORKING_MAX_DEG * gain)));
+  if (Math.abs(jawDeg) > 0.001 || Math.abs(jawShift) > 0.01) {
+    _qJaw.setFromEulerAngles(0, 0, jawDeg);
+    if (indices.jaw >= 0) {
+      pose.rotations[indices.jaw].mul(_qJaw);
+      if (Math.abs(jawShift) > 0.01) {
+        _qEye.setFromEulerAngles(0, jawShift * 6.5, 0);
+        pose.rotations[indices.jaw].mul(_qEye);
+      }
+    }
+    if (indices.lowerLipRot >= 0) pose.rotations[indices.lowerLipRot].mul(_qJaw);
+  }
+
+  // 2. Lip corners ∓7 mm (unitScale handles m vs cm rigs) + precise mouth-shape narrowing (pucker/funnel/press)
+  const gainScale = gain / DRIVER_GAIN;
+  const roundNarrow = Math.max(pucker * 0.65, mouthFunnel * 0.58) + mouthPress * 0.14;
+  const baseWideL = clamp(mouthWide + Math.max(0, liftL) * 0.28 - roundNarrow - lipTwist * 0.25, -1, 1);
+  const baseWideR = clamp(mouthWide + Math.max(0, liftR) * 0.28 - roundNarrow + lipTwist * 0.25, -1, 1);
+  const cornerDeltaL = clamp(baseWideL * 0.007 * gainScale, -0.007, 0.007) * unitScale;
+  const cornerDeltaR = clamp(baseWideR * 0.007 * gainScale, -0.007, 0.007) * unitScale;
+  if (indices.cornerL >= 0 && (Math.abs(cornerDeltaL) > 0.00001 * unitScale || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.cornerL].x -= cornerDeltaL;
+    pose.positions[indices.cornerL].y += liftL * 0.005 * unitScale + offY;
+    pose.positions[indices.cornerL].z += (mouthFunnel * 0.0018 - mouthRoll * 0.0015) * unitScale + offZ;
+  }
+  if (indices.cornerR >= 0 && (Math.abs(cornerDeltaR) > 0.00001 * unitScale || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.cornerR].x += cornerDeltaR;
+    pose.positions[indices.cornerR].y += liftR * 0.005 * unitScale + offY;
+    pose.positions[indices.cornerR].z += (mouthFunnel * 0.0018 - mouthRoll * 0.0015) * unitScale + offZ;
+  }
+
+  // Optional lip parting, Cupid's bow, funnel rounding (O), lip press (M/B/P), roll-in (F/V), twist, pout & offsets
+  const lipOutZ = (lipProtrusion * 0.0058 + pucker * 0.0022 + mouthFunnel * 0.0036 + mouthPress * 0.0014 - mouthRoll * 0.0038) * unitScale + offZ;
+  const pressSquish = mouthPress * 0.0026 * unitScale;
+  if (indices.lipUpper >= 0 && (jawOpen > 0.005 || lipProtrusion > 0.005 || pucker > 0.005 || mouthFunnel > 0.005 || mouthPress > 0.005 || mouthRoll > 0.005 || Math.abs(upperBow) > 0.005 || Math.abs(lipTwist) > 0.005 || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.lipUpper].x -= (jawOpen * 0.0044 * gainScale + Math.max(0, upperBow) * 0.0034 + mouthFunnel * 0.0028 + pucker * 0.0014 + noseSneer * 0.0024) * unitScale - pressSquish + offY;
+    pose.positions[indices.lipUpper].y += lipTwist * 0.0042 * unitScale;
+    pose.positions[indices.lipUpper].z += lipOutZ;
+  }
+  if (indices.lipLower >= 0 && (jawOpen > 0.005 || lipProtrusion > 0.005 || pucker > 0.005 || mouthFunnel > 0.005 || mouthPress > 0.005 || mouthRoll > 0.005 || Math.abs(lipTwist) > 0.005 || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.lipLower].x += (jawOpen * 0.0064 * gainScale + mouthFunnel * 0.0032 + pucker * 0.0012) * unitScale - pressSquish - offY;
+    pose.positions[indices.lipLower].y += lipTwist * 0.0042 * unitScale;
+    pose.positions[indices.lipLower].z += lipOutZ;
+  }
+  const outerOutZ = (lipProtrusion * 0.0046 + pucker * 0.0018 + mouthFunnel * 0.0028 - mouthRoll * 0.003) * unitScale + offZ;
+  const outerNarrowY = (pucker * 0.0022 + mouthFunnel * 0.0024) * unitScale;
+  if (indices.lipUpperOuterL >= 0 && (Math.abs(liftL) > 0.005 || lipProtrusion > 0.005 || pucker > 0.005 || mouthFunnel > 0.005 || mouthPress > 0.005 || jawOpen > 0.005 || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.lipUpperOuterL].x -= (Math.max(0, liftL) * 0.0046 + jawOpen * 0.0024 * gainScale + Math.max(0, upperBow) * 0.0016 + mouthFunnel * 0.0014 + noseSneer * 0.0018) * unitScale - pressSquish * 0.65 + offY;
+    pose.positions[indices.lipUpperOuterL].y += outerNarrowY + lipTwist * 0.0022 * unitScale;
+    pose.positions[indices.lipUpperOuterL].z += outerOutZ;
+  }
+  if (indices.lipUpperOuterR >= 0 && (Math.abs(liftR) > 0.005 || lipProtrusion > 0.005 || pucker > 0.005 || mouthFunnel > 0.005 || mouthPress > 0.005 || jawOpen > 0.005 || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.lipUpperOuterR].x -= (Math.max(0, liftR) * 0.0046 + jawOpen * 0.0024 * gainScale + Math.max(0, upperBow) * 0.0016 + mouthFunnel * 0.0014 + noseSneer * 0.0018) * unitScale - pressSquish * 0.65 + offY;
+    pose.positions[indices.lipUpperOuterR].y += -outerNarrowY + lipTwist * 0.0022 * unitScale;
+    pose.positions[indices.lipUpperOuterR].z += outerOutZ;
+  }
+  if (indices.lipLowerOuterL >= 0 && (Math.abs(liftL) > 0.005 || lipProtrusion > 0.005 || pucker > 0.005 || mouthFunnel > 0.005 || mouthPress > 0.005 || jawOpen > 0.005 || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.lipLowerOuterL].x -= (liftL * 0.0032 - jawOpen * 0.0036 * gainScale - mouthFunnel * 0.0016) * unitScale + pressSquish * 0.65 + offY;
+    pose.positions[indices.lipLowerOuterL].y += outerNarrowY + lipTwist * 0.0022 * unitScale;
+    pose.positions[indices.lipLowerOuterL].z += outerOutZ;
+  }
+  if (indices.lipLowerOuterR >= 0 && (Math.abs(liftR) > 0.005 || lipProtrusion > 0.005 || pucker > 0.005 || mouthFunnel > 0.005 || mouthPress > 0.005 || jawOpen > 0.005 || Math.abs(offY) > 1e-6 || Math.abs(offZ) > 1e-6)) {
+    pose.positions[indices.lipLowerOuterR].x -= (liftR * 0.0032 - jawOpen * 0.0036 * gainScale - mouthFunnel * 0.0016) * unitScale + pressSquish * 0.65 + offY;
+    pose.positions[indices.lipLowerOuterR].y += -outerNarrowY + lipTwist * 0.0022 * unitScale;
+    pose.positions[indices.lipLowerOuterR].z += outerOutZ;
+  }
+
+  // Optional independent L/R Duchenne cheek / nasolabial / zygomaticus lift (along local -X up)
+  const cheekLiftDeltaL = clamp((Math.max(0, liftL) * 0.5 + cheekSquintL * 0.5 + noseSneer * 0.25) * 0.0054 * gainScale, 0, 0.0062) * unitScale;
+  const cheekLiftDeltaR = clamp((Math.max(0, liftR) * 0.5 + cheekSquintR * 0.5 + noseSneer * 0.25) * 0.0054 * gainScale, 0, 0.0062) * unitScale;
+  if (cheekLiftDeltaL > 0.00001 * unitScale) {
+    for (const ci of indices.cheekLiftL) pose.positions[ci].x -= cheekLiftDeltaL;
+  }
+  if (cheekLiftDeltaR > 0.00001 * unitScale) {
+    for (const ci of indices.cheekLiftR) pose.positions[ci].x -= cheekLiftDeltaR;
+  }
+
+  // Optional levator labii / nose wrinkler & mentalis chin lift
+  if (noseSneer > 0.01 && indices.noseMuscles.length > 0) {
+    const sneerDelta = noseSneer * 0.0038 * gainScale * unitScale;
+    for (const ni of indices.noseMuscles) pose.positions[ni].x -= sneerDelta;
+  }
+  if (indices.chin >= 0 && (pucker > 0.01 || mouthPress > 0.01 || lipProtrusion > 0.01)) {
+    pose.positions[indices.chin].x -= (pucker * 0.002 + mouthPress * 0.0026 + lipProtrusion * 0.0014) * unitScale;
+  }
+
+  // 3. Independent L/R forehead brows local -X = up, 8 mm full scale (0.72 outer arch falloff)
+  const browDeltaL = clamp((browRaiseL - browDown * 0.55) * 0.008 * gainScale, -0.005, 0.008) * unitScale;
+  const browDeltaR = clamp((browRaiseR - browDown * 0.55) * 0.008 * gainScale, -0.005, 0.008) * unitScale;
+  if (Math.abs(browDeltaL) > 0.00001 * unitScale) {
+    for (const bi of indices.browsInMidL) pose.positions[bi].x -= browDeltaL;
+    if (indices.browsOutL >= 0) pose.positions[indices.browsOutL].x -= browDeltaL * 0.72;
+  }
+  if (Math.abs(browDeltaR) > 0.00001 * unitScale) {
+    for (const bi of indices.browsInMidR) pose.positions[bi].x -= browDeltaR;
+    if (indices.browsOutR >= 0) pose.positions[indices.browsOutR].x -= browDeltaR * 0.72;
+  }
+
+  // 4. Eye gaze tracking (FACIAL_L/R_Eye) + Bell's phenomenon micro-roll during blinks
+  const mm = extras?.muscleMap ?? DEFAULT_MUSCLE_MAP;
+  const gXSign = mm.invertEyeX ? -1 : 1;
+  const gYSign = mm.invertEyeY ? -1 : 1;
+  const lidSign = mm.invertBlink ? -1 : 1;
+  const eyeYawDeg = clamp(gazeX * 26 * mm.eyeYawGain * gXSign, -34, 34);
+  const bellsRollDeg = Math.max(blinkL, blinkR) > 0.55 ? (Math.max(blinkL, blinkR) - 0.55) * 14 : 0;
+  const eyePitchDeg = clamp((gazeY * 19 * mm.eyePitchGain + bellsRollDeg) * gYSign, -28, 28);
+  if (Math.abs(eyeYawDeg) > 0.08 || Math.abs(eyePitchDeg) > 0.08) {
+    if (mm.eyeAxisMode === 'xz') {
+      _qEye.setFromEulerAngles(eyeYawDeg, 0, -eyePitchDeg);
+    } else if (mm.eyeAxisMode === 'yx') {
+      _qEye.setFromEulerAngles(-eyePitchDeg, eyeYawDeg, 0);
+    } else {
+      _qEye.setFromEulerAngles(0, eyeYawDeg, -eyePitchDeg);
+    }
+    if (indices.eyeL >= 0) pose.rotations[indices.eyeL].mul(_qEye);
+    if (indices.eyeR >= 0) pose.rotations[indices.eyeR].mul(_qEye);
+  }
+
+  // 5. Crisp independent L/R upper eyelids (full 27° closure + vertical gaze lid-follow) & coordinated lower lid rise
+  const setLidQuat = (deg: number) => {
+    const signed = deg * lidSign;
+    if (mm.lidAxisMode === 'x') _qBlink.setFromEulerAngles(signed, 0, 0);
+    else if (mm.lidAxisMode === 'y') _qBlink.setFromEulerAngles(0, signed, 0);
+    else _qBlink.setFromEulerAngles(0, 0, signed);
+  };
+  const gazeLidFollow = -gazeY * 6.0;
+  const lidDegL =
+    blinkL > 0.01 ? blinkL * 27 * mm.blinkGain : -eyeWide * 10 + gazeLidFollow;
+  const lidDegR =
+    blinkR > 0.01 ? blinkR * 27 * mm.blinkGain : -eyeWide * 10 + gazeLidFollow;
+  if (Math.abs(lidDegL) > 0.08) {
+    setLidQuat(lidDegL);
+    if (indices.eyelidLA >= 0) pose.rotations[indices.eyelidLA].mul(_qBlink);
+    if (indices.eyelidLB >= 0) pose.rotations[indices.eyelidLB].mul(_qBlink);
+  }
+  if (Math.abs(lidDegR) > 0.08) {
+    setLidQuat(lidDegR);
+    if (indices.eyelidRA >= 0) pose.rotations[indices.eyelidRA].mul(_qBlink);
+    if (indices.eyelidRB >= 0) pose.rotations[indices.eyelidRB].mul(_qBlink);
+  }
+  const lowerLidDegL = -(
+    cheekSquintL * 8 +
+    blinkL * 9.5 * mm.lowerLidGain +
+    Math.max(0, gazeY) * 3.0
+  );
+  const lowerLidDegR = -(
+    cheekSquintR * 8 +
+    blinkR * 9.5 * mm.lowerLidGain +
+    Math.max(0, gazeY) * 3.0
+  );
+  if (Math.abs(lowerLidDegL) > 0.1 && indices.eyelidLowerL.length > 0) {
+    setLidQuat(lowerLidDegL);
+    for (const li of indices.eyelidLowerL) pose.rotations[li].mul(_qBlink);
+  }
+  if (Math.abs(lowerLidDegR) > 0.1 && indices.eyelidLowerR.length > 0) {
+    setLidQuat(lowerLidDegR);
+    for (const li of indices.eyelidLowerR) pose.rotations[li].mul(_qBlink);
+  }
+}
+
+function getCandidateVSplatUrls(head: CastHead): string[] {
+  const slugDash = head.id.toLowerCase().replace(/_/g, '-');
+  const slugUnder = head.id.toLowerCase().replace(/-/g, '_');
+  const variants = Array.from(new Set([slugDash, slugUnder]));
+  const urls: string[] = [];
+  for (const v of variants) {
+    urls.push(`/assets/vsplats/${v}.vsplat`);
+    urls.push(`/assets/${v}.vsplat`);
+    urls.push(`/vsplats/${v}.vsplat`);
+    urls.push(`/${v}.vsplat`);
+  }
+  return urls;
+}
+
+const STANDING_IDLE_URLS = [
+  '/assets/standing-idle.glb',
+  '/assets/clips/standing-idle.glb',
+  '/standing-idle.glb',
+];
+
+const BODY_CAMERA_POS = new THREE.Vector3(-0.35, 1.38, -3.55);
+const BODY_TARGET = new THREE.Vector3(0, 0.96, 0);
+const FACE_CAMERA_POS = new THREE.Vector3(-0.12, 1.62, -0.82);
+const FACE_TARGET = new THREE.Vector3(0, 1.56, 0);
+
+/**
+ * Builds a 1-frame rest-pose SplatClip from the armature skeleton's bind pose so
+ * armature.poseModifier runs LIVE immediately even before standing-idle.glb is attached.
+ */
+function buildRestPoseClip(armature: Armature): SplatClip {
+  const skel = armature.skeleton;
+  const n = skel.numBones;
+  const data = new Float32Array(n * 16);
+  const m = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+
+  for (let i = 0; i < n; i += 1) {
+    pos.set(skel.bindT[i * 3], skel.bindT[i * 3 + 1], skel.bindT[i * 3 + 2]);
+    quat.set(
+      skel.bindR[i * 4],
+      skel.bindR[i * 4 + 1],
+      skel.bindR[i * 4 + 2],
+      skel.bindR[i * 4 + 3]
+    );
+    m.compose(pos, quat, one);
+    data.set(m.elements, i * 16);
+  }
+  const clip = new SplatClip(data, 1, n);
+  clip.name = 'rest-hold';
+  clip.translationMask = new Uint8Array(n); // preserve exact armature bone lengths
+  return clip;
+}
+
+/**
+ * Resolves a bone world position strictly by trying exact names in rigBoneNames.
+ */
+function getBonePos(ch: SplatCharacter, candidates: string[]): THREE.Vector3 | null {
+  const names = ch.armature.rigBoneNames;
+  for (const name of candidates) {
+    if (names.indexOf(name) >= 0) {
+      const mat = ch.getBoneWorldMatrix(name);
+      if (mat) return new THREE.Vector3().setFromMatrixPosition(mat);
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes the TRUE outward face-forward unit vector from actual bone world matrices
+ * (skull/head center → jaw/lip/nose), guaranteeing Focus Face & Full Body ALWAYS look
+ * at the front of the character instead of the back of the head.
+ */
+function computeFaceView(ch: SplatCharacter): {
+  faceCenter: THREE.Vector3;
+  bodyCenter: THREE.Vector3;
+  forward: THREE.Vector3;
+  charHeight: number;
+  faceHeight: number;
+  unitScale: number;
+} {
+  ch.updateMatrixWorld(true);
+  const jawPos = getBonePos(ch, [
+    'FACIAL_C_Jaw',
+    'FACIAL_C_LowerLipRotation',
+    'FACIAL_C_LipUpper',
+    'FACIAL_C_NoseTip',
+  ]);
+  const browPos = getBonePos(ch, [
+    'FACIAL_C_ForeheadMid',
+    'FACIAL_L_ForeheadMid',
+    'FACIAL_R_ForeheadMid',
+  ]);
+  const eyeL = getBonePos(ch, ['FACIAL_L_Eye', 'FACIAL_L_EyelidUpperA']);
+  const eyeR = getBonePos(ch, ['FACIAL_R_Eye', 'FACIAL_R_EyelidUpperA']);
+  const skullPos = getBonePos(ch, ['head', 'Head', 'neck_01', 'FACIAL_C_Neck1', 'neck']);
+  const pelvis = getBonePos(ch, ['pelvis', 'Pelvis', 'Hips', 'hips']);
+  const foot = getBonePos(ch, ['foot_l', 'foot_r', 'LeftFoot', 'RightFoot', 'ball_l']);
+
+  const charHeight = Math.max(
+    0.5,
+    browPos && foot
+      ? Math.abs(browPos.y - foot.y) * 1.1
+      : pelvis
+        ? Math.abs(pelvis.y) * 1.9
+        : 1.75
+  );
+  // Automatically match meters (1.0) vs centimeters (100.0) rig scale
+  const unitScale = charHeight > 20 ? 100 : 1;
+
+  const faceCenter = new THREE.Vector3(0, charHeight * 0.88, 0);
+  if (jawPos && browPos) {
+    faceCenter.copy(jawPos).lerp(browPos, 0.52);
+  } else if (eyeL && eyeR && jawPos) {
+    const eyeMid = eyeL.clone().lerp(eyeR, 0.5);
+    faceCenter.copy(jawPos).lerp(eyeMid, 0.5);
+  } else if (jawPos) {
+    faceCenter.copy(jawPos).add(new THREE.Vector3(0, 0.05 * unitScale, 0));
+  } else if (skullPos) {
+    faceCenter.copy(skullPos).add(new THREE.Vector3(0, 0.04 * unitScale, 0));
+  }
+
+  const faceHeight =
+    eyeL && eyeR
+      ? Math.max(0.14 * unitScale, eyeL.distanceTo(eyeR) * 3.1)
+      : charHeight * 0.14;
+
+  // Outward horizontal forward vector computed strictly from skull -> face bones
+  const forward = new THREE.Vector3(0, 0, -1);
+  if (jawPos && skullPos) {
+    const dir = new THREE.Vector3(jawPos.x - skullPos.x, 0, jawPos.z - skullPos.z);
+    if (dir.lengthSq() > 1e-6) {
+      forward.copy(dir.normalize());
+    } else if (eyeL && eyeR) {
+      const right = new THREE.Vector3(eyeR.x - eyeL.x, 0, eyeR.z - eyeL.z).normalize();
+      forward.set(-right.z, 0, right.x).normalize();
+    }
+  } else if (eyeL && eyeR) {
+    const right = new THREE.Vector3(eyeR.x - eyeL.x, 0, eyeR.z - eyeL.z).normalize();
+    forward.set(-right.z, 0, right.x).normalize();
+  }
+
+  const bodyCenter = new THREE.Vector3(
+    faceCenter.x,
+    pelvis ? (pelvis.y + faceCenter.y) * 0.55 : charHeight * 0.54,
+    faceCenter.z
+  );
+
+  return { faceCenter, bodyCenter, forward, charHeight, faceHeight, unitScale };
+}
+
+interface VSplatStageProps {
+  head: CastHead;
+  sample: FaceFrame;
+  blinkLeft?: number;
+  blinkRight?: number;
+  pucker?: number;
+  browDown?: number;
+  eyeWide?: number;
+  smile?: number;
+  cheekRaise?: number;
+  lipLiftLeft?: number;
+  lipLiftRight?: number;
+  lipTwist?: number;
+  lipProtrusion?: number;
+  upperBow?: number;
+  showBoneMesh?: boolean;
+  showLipMesh?: boolean;
+  lipOffsetY?: number;
+  lipOffsetZ?: number;
+  gazeX?: number;
+  gazeY?: number;
+  browRaiseLeft?: number;
+  browRaiseRight?: number;
+  cheekSquintLeft?: number;
+  cheekSquintRight?: number;
+  noseSneer?: number;
+  jawShift?: number;
+  mouthFunnel?: number;
+  mouthPress?: number;
+  mouthRoll?: number;
+  muscleMap?: MuscleMapConfig;
+  gain?: number;
+  vsplatFile: { name: string; buffer: ArrayBuffer } | null;
+  idleFile: { name: string; buffer: ArrayBuffer } | null;
+  cameraMode?: StageCameraMode;
+  resetSignal?: number;
+  onDropFiles?: (files: File[]) => void;
+  onPickVSplat?: () => void;
+  onPickIdle?: () => void;
+  onReport?: (report: VSplatAssetReport) => void;
+}
+
+function detectSoftwareGl(): boolean {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) return true;
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+  const gpu = String(gl.getParameter(param));
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+}
+
+/**
+ * Real Pinoc VIGGCHAR vsplat stage powered by @viggle/splat-engine-three.
+ * Loads .vsplat characters via VSplatLoader and standing-idle.glb via SplatClipLoader.
+ * Drives facial bones exclusively via armature.poseModifier with rigBoneNames lookup.
+ * Never fails silently — missing files and loader errors print directly on stage.
+ */
+export function VSplatStage({
+  head,
+  sample,
+  blinkLeft,
+  blinkRight,
+  pucker,
+  browDown,
+  eyeWide,
+  smile,
+  cheekRaise,
+  lipLiftLeft,
+  lipLiftRight,
+  lipTwist,
+  lipProtrusion,
+  upperBow,
+  showBoneMesh = false,
+  showLipMesh = true,
+  lipOffsetY = 0,
+  lipOffsetZ = 0,
+  gazeX,
+  gazeY,
+  browRaiseLeft,
+  browRaiseRight,
+  cheekSquintLeft,
+  cheekSquintRight,
+  noseSneer,
+  jawShift,
+  mouthFunnel,
+  mouthPress,
+  mouthRoll,
+  muscleMap,
+  gain = DRIVER_GAIN,
+  vsplatFile,
+  idleFile,
+  cameraMode = 'face',
+  resetSignal = 0,
+  onDropFiles,
+  onPickVSplat,
+  onPickIdle,
+  onReport,
+}: VSplatStageProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [loadingText, setLoadingText] = useState<string | null>(null);
+  const [report, setReport] = useState<VSplatAssetReport>(EMPTY_VSPLAT_REPORT);
+
+  const sampleRef = useRef<FaceFrame>(sample);
+  sampleRef.current = sample;
+  const extrasRef = useRef({
+    blinkLeft,
+    blinkRight,
+    pucker,
+    browDown,
+    eyeWide,
+    smile,
+    cheekRaise,
+    lipLiftLeft,
+    lipLiftRight,
+    lipTwist,
+    lipProtrusion,
+    upperBow,
+    lipOffsetY,
+    lipOffsetZ,
+    gazeX,
+    gazeY,
+    browRaiseLeft,
+    browRaiseRight,
+    cheekSquintLeft,
+    cheekSquintRight,
+    noseSneer,
+    jawShift,
+    mouthFunnel,
+    mouthPress,
+    mouthRoll,
+    muscleMap,
+  });
+  extrasRef.current = {
+    blinkLeft,
+    blinkRight,
+    pucker,
+    browDown,
+    eyeWide,
+    smile,
+    cheekRaise,
+    lipLiftLeft,
+    lipLiftRight,
+    lipTwist,
+    lipProtrusion,
+    upperBow,
+    lipOffsetY,
+    lipOffsetZ,
+    gazeX,
+    gazeY,
+    browRaiseLeft,
+    browRaiseRight,
+    cheekSquintLeft,
+    cheekSquintRight,
+    noseSneer,
+    jawShift,
+    mouthFunnel,
+    mouthPress,
+    mouthRoll,
+    muscleMap,
+  };
+  const showBoneMeshRef = useRef(showBoneMesh);
+  showBoneMeshRef.current = showBoneMesh;
+  const showLipMeshRef = useRef(showLipMesh);
+  showLipMeshRef.current = showLipMesh;
+  const unitScaleRef = useRef<number>(1);
+  const gainRef = useRef<number>(gain);
+  gainRef.current = gain;
+  const cameraModeRef = useRef<StageCameraMode>(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const onReportRef = useRef(onReport);
+  onReportRef.current = onReport;
+
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const engineRef = useRef<SplatEngine | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const activeCharRef = useRef<SplatCharacter | null>(null);
+  const activeClipRef = useRef<SplatClip | null>(null);
+  const activeFacialNamesRef = useRef<string[]>([]);
+  const activeBoneEdgesRef = useRef<[string, string][]>([]);
+  const bonePointsRef = useRef<THREE.Points | null>(null);
+  const idleSourceLabelRef = useRef<string | null>(null);
+
+  // Notify parent after render commit — never inside a setState updater
+  useEffect(() => {
+    onReportRef.current?.(report);
+  }, [report]);
+
+  const pushReport = (next: VSplatAssetReport) => {
+    setReport(next);
+  };
+
+  const applyCameraPreset = (mode: StageCameraMode) => {
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return;
+
+    const ch = activeCharRef.current;
+    if (ch) {
+      const { faceCenter, bodyCenter, forward, charHeight, faceHeight, unitScale } = computeFaceView(ch);
+      unitScaleRef.current = unitScale;
+      ctrl.minDistance = faceHeight * 1.4;
+      ctrl.maxDistance = charHeight * 5.0;
+
+      if (mode === 'face') {
+        ctrl.target.copy(faceCenter);
+        const faceDist = faceHeight * 2.55;
+        cam.position.copy(faceCenter).addScaledVector(forward, faceDist);
+        cam.position.y += faceHeight * 0.06;
+        ctrl.update();
+        return;
+      }
+      ctrl.target.copy(bodyCenter);
+      cam.position.copy(bodyCenter).addScaledVector(forward, charHeight * 1.9);
+      cam.position.y += charHeight * 0.16;
+      ctrl.update();
+      return;
+    }
+
+    cam.position.copy(mode === 'face' ? FACE_CAMERA_POS : BODY_CAMERA_POS);
+    ctrl.target.copy(mode === 'face' ? FACE_TARGET : BODY_TARGET);
+    ctrl.update();
+  };
+
+  // Boot Three.js + SplatEngine + open compass floor ONCE
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x111214, 1);
+
+    const rect = container.getBoundingClientRect();
+    renderer.setSize(Math.max(1, rect.width), Math.max(1, rect.height));
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x111214);
+    scene.fog = new THREE.FogExp2(0x111214, 0.075);
+    sceneRef.current = scene;
+
+    const camera = new THREE.PerspectiveCamera(
+      36,
+      Math.max(1, rect.width) / Math.max(1, rect.height),
+      0.05,
+      50
+    );
+    camera.position.copy(BODY_CAMERA_POS);
+    cameraRef.current = camera;
+
+    const engine = new SplatEngine({ scene, camera });
+    engineRef.current = engine;
+
+    // Open turntable compass ring at y = 0 (infinite horizon, zero enclosing box)
+    const ringGroup = new THREE.Group();
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 0.975, 96),
+      new THREE.MeshBasicMaterial({
+        color: 0xe09f3e,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+      })
+    );
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = 0.002;
+    ringGroup.add(outerRing);
+
+    const innerRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.52, 0.532, 96),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.09,
+        side: THREE.DoubleSide,
+      })
+    );
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.y = 0.002;
+    ringGroup.add(innerRing);
+
+    const tickGeo = new THREE.PlaneGeometry(0.01, 0.07);
+    const tickMat = new THREE.MeshBasicMaterial({
+      color: 0xa1a7b3,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+    });
+    const ticks = new THREE.InstancedMesh(tickGeo, tickMat, 24);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < 24; i += 1) {
+      const a = (i / 24) * Math.PI * 2;
+      const r = i % 6 === 0 ? 1.04 : 1.01;
+      dummy.position.set(Math.cos(a) * r, 0.003, Math.sin(a) * r);
+      dummy.rotation.set(-Math.PI / 2, 0, -a + Math.PI / 2);
+      dummy.scale.set(i % 6 === 0 ? 1.5 : 0.85, i % 6 === 0 ? 1.5 : 0.72, 1);
+      dummy.updateMatrix();
+      ticks.setMatrixAt(i, dummy.matrix);
+    }
+    ringGroup.add(ticks);
+
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(0.95, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0x16181c,
+        transparent: true,
+        opacity: 0.8,
+      })
+    );
+    disc.rotation.x = -Math.PI / 2;
+    ringGroup.add(disc);
+    scene.add(ringGroup);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.copy(BODY_TARGET);
+    controls.enablePan = false;
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.065;
+    controls.minDistance = 0.5;
+    controls.maxDistance = 8.5;
+    controls.minPolarAngle = 0.1;
+    controls.maxPolarAngle = Math.PI * 0.58;
+    controls.update();
+    controlsRef.current = controls;
+
+    // Live 3D Mouth & Facial Bone Mesh overlay (color-coded joints + anatomical bone edges)
+    const bonePtsGeo = new THREE.BufferGeometry();
+    const bonePtsMat = new THREE.PointsMaterial({
+      vertexColors: true,
+      size: 0.006,
+      sizeAttenuation: true,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const bonePts = new THREE.Points(bonePtsGeo, bonePtsMat);
+    bonePts.renderOrder = 22;
+    bonePts.visible = false;
+    bonePts.frustumCulled = false;
+    scene.add(bonePts);
+    bonePointsRef.current = bonePts;
+
+    const boneLinesGeo = new THREE.BufferGeometry();
+    const boneLinesMat = new THREE.LineBasicMaterial({
+      color: 0x5eb8e0,
+      transparent: true,
+      opacity: 0.72,
+      depthTest: false,
+    });
+    const boneLines = new THREE.LineSegments(boneLinesGeo, boneLinesMat);
+    boneLines.renderOrder = 21;
+    boneLines.visible = false;
+    boneLines.frustumCulled = false;
+    scene.add(boneLines);
+
+    // Live 3D Eye Gaze Rays extending from FACIAL_L_Eye & FACIAL_R_Eye
+    const gazeLinesGeo = new THREE.BufferGeometry();
+    gazeLinesGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+    const gazeLinesMat = new THREE.LineBasicMaterial({
+      color: 0x5eb8e0,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+    });
+    const gazeLines = new THREE.LineSegments(gazeLinesGeo, gazeLinesMat);
+    gazeLines.renderOrder = 25;
+    gazeLines.visible = false;
+    gazeLines.frustumCulled = false;
+    scene.add(gazeLines);
+
+    // Live 3D Parametric Vermilion Lip Mesh surface + wireframe (built from live lip/jaw bones)
+    const lipVertCount = (LIP_RIBBON_COLS + 1) * 4;
+    const lipPosArr = new Float32Array(lipVertCount * 3);
+    const lipGeo = new THREE.BufferGeometry();
+    lipGeo.setAttribute('position', new THREE.BufferAttribute(lipPosArr, 3));
+    lipGeo.setIndex(new THREE.BufferAttribute(buildLipMeshIndices(), 1));
+    const lipMat = new THREE.MeshBasicMaterial({
+      color: 0xe09f3e,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const lipSurface = new THREE.Mesh(lipGeo, lipMat);
+    lipSurface.renderOrder = 23;
+    lipSurface.visible = false;
+    lipSurface.frustumCulled = false;
+    scene.add(lipSurface);
+
+    const lipWireGeo = new THREE.BufferGeometry();
+    lipWireGeo.setAttribute('position', lipGeo.getAttribute('position'));
+    lipWireGeo.setIndex(new THREE.BufferAttribute(buildLipWireIndices(), 1));
+    const lipWireMat = new THREE.LineBasicMaterial({
+      color: 0xf4b74a,
+      transparent: true,
+      opacity: 0.85,
+      depthTest: false,
+    });
+    const lipWire = new THREE.LineSegments(lipWireGeo, lipWireMat);
+    lipWire.renderOrder = 24;
+    lipWire.visible = false;
+    lipWire.frustumCulled = false;
+    scene.add(lipWire);
+
+    // 8 spline anchor node markers along the live lip control bones (corners + outer + center)
+    const lipNodesGeo = new THREE.BufferGeometry();
+    const lipNodesPos = new Float32Array(8 * 3);
+    const lipNodesCol = new Float32Array([
+      0.96, 0.72, 0.29, // Corner L (amber)
+      0.96, 0.72, 0.29, // Corner R (amber)
+      0.37, 0.72, 0.88, // Upper Outer L (cyan)
+      0.94, 0.65, 0.74, // Upper Center / Cupid's bow (coral)
+      0.37, 0.72, 0.88, // Upper Outer R (cyan)
+      0.37, 0.72, 0.88, // Lower Outer L (cyan)
+      0.94, 0.65, 0.74, // Lower Center (coral)
+      0.37, 0.72, 0.88, // Lower Outer R (cyan)
+    ]);
+    lipNodesGeo.setAttribute('position', new THREE.BufferAttribute(lipNodesPos, 3));
+    lipNodesGeo.setAttribute('color', new THREE.BufferAttribute(lipNodesCol, 3));
+    const lipNodesMat = new THREE.PointsMaterial({
+      vertexColors: true,
+      size: 0.007,
+      sizeAttenuation: true,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const lipNodes = new THREE.Points(lipNodesGeo, lipNodesMat);
+    lipNodes.renderOrder = 25;
+    lipNodes.visible = false;
+    lipNodes.frustumCulled = false;
+    scene.add(lipNodes);
+
+    const clock = new THREE.Clock();
+    const stride = LIP_RIBBON_COLS + 1;
+    let rafId = 0;
+    let disposed = false;
+
+    const readBone = (ch: SplatCharacter, name: string, out: THREE.Vector3): boolean => {
+      const mat = ch.getBoneWorldMatrix(name);
+      if (!mat) return false;
+      out.setFromMatrixPosition(mat);
+      return true;
+    };
+
+    const animate = () => {
+      if (disposed) return;
+      const dt = Math.min(clock.getDelta(), 0.05);
+      controls.update();
+      engine.camera = camera;
+      engine.update(dt);
+      const ch = activeCharRef.current;
+      if (ch) {
+        ch.update(dt);
+        const showBones = showBoneMeshRef.current && activeFacialNamesRef.current.length > 0;
+        bonePts.visible = showBones;
+        boneLines.visible = showBones;
+        gazeLines.visible = showBones;
+        if (showBones) {
+          const names = activeFacialNamesRef.current;
+          const s = sampleRef.current;
+          const ex = extrasRef.current;
+          let posAttr = bonePtsGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+          let colAttr = bonePtsGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+          if (!posAttr || posAttr.count !== names.length) {
+            posAttr = new THREE.BufferAttribute(new Float32Array(names.length * 3), 3);
+            colAttr = new THREE.BufferAttribute(new Float32Array(names.length * 3), 3);
+            bonePtsGeo.setAttribute('position', posAttr);
+            bonePtsGeo.setAttribute('color', colAttr);
+          }
+          // Real-time muscle heat-map coloring per FACIAL_* bone
+          const eyeAct = Math.min(1, Math.hypot(ex.gazeX ?? 0, ex.gazeY ?? 0));
+          const blL = ex.blinkLeft ?? s.blink;
+          const blR = ex.blinkRight ?? s.blink;
+          const sqL = ex.cheekSquintLeft ?? ex.cheekRaise ?? 0;
+          const sqR = ex.cheekSquintRight ?? ex.cheekRaise ?? 0;
+          const brL = ex.browRaiseLeft ?? s.browRaise;
+          const brR = ex.browRaiseRight ?? s.browRaise;
+          const lipAct = Math.min(
+            1,
+            Math.max(
+              s.jawOpen,
+              ex.smile ?? 0,
+              ex.pucker ?? 0,
+              ex.mouthFunnel ?? 0,
+              ex.mouthPress ?? 0,
+              ex.mouthRoll ?? 0
+            )
+          );
+          for (let i = 0; i < names.length; i += 1) {
+            const nm = names[i];
+            if (readBone(ch, nm, _vA)) {
+              posAttr.setXYZ(i, _vA.x, _vA.y, _vA.z);
+            }
+            let act = 0;
+            if (nm.includes('_Eye') && !nm.includes('Eyelid')) act = eyeAct;
+            else if (nm.includes('EyelidUpper')) act = nm.includes('_L_') ? blL : blR;
+            else if (nm.includes('EyelidLower')) act = nm.includes('_L_') ? Math.max(blL * 0.8, sqL) : Math.max(blR * 0.8, sqR);
+            else if (nm.includes('Forehead')) act = Math.max(nm.includes('_L_') ? brL : brR, ex.browDown ?? 0);
+            else if (nm.includes('Cheek') || nm.includes('Nasolabial') || nm.includes('Puller'))
+              act = nm.includes('_L_') ? Math.max(sqL, Math.abs(ex.lipLiftLeft ?? 0)) : Math.max(sqR, Math.abs(ex.lipLiftRight ?? 0));
+            else if (nm.includes('Nose') || nm.includes('Nostril')) act = ex.noseSneer ?? 0;
+            else if (nm === 'FACIAL_C_Jaw' || nm === 'FACIAL_C_LowerLipRotation') act = Math.max(s.jawOpen, Math.abs(ex.jawShift ?? 0));
+            else if (nm.includes('Lip') || nm.includes('Mouth') || nm.includes('Chin')) act = lipAct;
+            // Cool slate-cyan when resting -> bright amber -> coral/magenta under full muscle load
+            const a = clamp(act, 0, 1);
+            if (colAttr) {
+              if (a < 0.5) {
+                const t = a * 2;
+                colAttr.setXYZ(i, 0.34 + t * 0.62, 0.68 + t * 0.08, 0.86 - t * 0.56);
+              } else {
+                const t = (a - 0.5) * 2;
+                colAttr.setXYZ(i, 0.96 - t * 0.04, 0.76 - t * 0.32, 0.30 + t * 0.36);
+              }
+            }
+          }
+          posAttr.needsUpdate = true;
+          if (colAttr) colAttr.needsUpdate = true;
+          bonePtsMat.size = Math.max(0.0042, 0.0072 * unitScaleRef.current);
+
+          const edges = activeBoneEdgesRef.current;
+          if (edges.length > 0) {
+            let lineAttr = boneLinesGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+            if (!lineAttr || lineAttr.count !== edges.length * 2) {
+              lineAttr = new THREE.BufferAttribute(new Float32Array(edges.length * 6), 3);
+              boneLinesGeo.setAttribute('position', lineAttr);
+            }
+            for (let e = 0; e < edges.length; e += 1) {
+              if (readBone(ch, edges[e][0], _vA) && readBone(ch, edges[e][1], _vB)) {
+                lineAttr.setXYZ(e * 2, _vA.x, _vA.y, _vA.z);
+                lineAttr.setXYZ(e * 2 + 1, _vB.x, _vB.y, _vB.z);
+              }
+            }
+            lineAttr.needsUpdate = true;
+          }
+
+          // Update live 3D gaze direction rays projecting from each eye bone (or upper eyelid fallback)
+          const hasEyeL =
+            readBone(ch, 'FACIAL_L_Eye', _vA) || readBone(ch, 'FACIAL_L_EyelidUpperA', _vA);
+          const hasEyeR =
+            readBone(ch, 'FACIAL_R_Eye', _vB) || readBone(ch, 'FACIAL_R_EyelidUpperA', _vB);
+          const gAttr = gazeLinesGeo.getAttribute('position') as THREE.BufferAttribute;
+          if (hasEyeL && hasEyeR) {
+            const us = unitScaleRef.current;
+            const rayLen = 0.095 * us;
+            _vAxisR.subVectors(_vB, _vA).normalize();
+            const hasTop =
+              readBone(ch, 'FACIAL_C_ForeheadMid', _vHeadTop) ||
+              readBone(ch, 'FACIAL_L_ForeheadMid', _vHeadTop);
+            const hasBot = readBone(ch, 'FACIAL_C_Jaw', _vHeadBot);
+            if (hasTop && hasBot) {
+              _vAxisU.subVectors(_vHeadTop, _vHeadBot).normalize();
+            } else {
+              _vAxisU.set(0, 1, 0);
+            }
+            _vAxisF.crossVectors(_vAxisU, _vAxisR).normalize();
+            if (readBone(ch, 'head', _vMid) || readBone(ch, 'neck_01', _vMid)) {
+              const eyeMid = _vPt.copy(_vA).lerp(_vB, 0.5);
+              if (_vAxisF.dot(eyeMid.sub(_vMid)) < 0) _vAxisF.negate();
+            }
+            const gx = (ex.gazeX ?? 0) * 0.45;
+            const gy = (ex.gazeY ?? 0) * 0.34;
+            _vPt2.copy(_vAxisF).addScaledVector(_vAxisR, gx).addScaledVector(_vAxisU, gy).normalize();
+            gAttr.setXYZ(0, _vA.x, _vA.y, _vA.z);
+            gAttr.setXYZ(1, _vA.x + _vPt2.x * rayLen, _vA.y + _vPt2.y * rayLen, _vA.z + _vPt2.z * rayLen);
+            gAttr.setXYZ(2, _vB.x, _vB.y, _vB.z);
+            gAttr.setXYZ(3, _vB.x + _vPt2.x * rayLen, _vB.y + _vPt2.y * rayLen, _vB.z + _vPt2.z * rayLen);
+            gAttr.needsUpdate = true;
+          } else {
+            gazeLines.visible = false;
+          }
+        }
+
+        // Update real-time 8-bone Catmull-Rom 3D Lip Spline Mesh from actual rig bone positions
+        const wantLips =
+          showLipMeshRef.current &&
+          readBone(ch, 'FACIAL_L_LipCorner', _vCL) &&
+          readBone(ch, 'FACIAL_R_LipCorner', _vCR);
+        lipSurface.visible = wantLips;
+        lipWire.visible = wantLips;
+        lipNodes.visible = wantLips;
+        if (wantLips) {
+          const us = unitScaleRef.current;
+          const s = sampleRef.current;
+          const ex = extrasRef.current;
+          const hasUC = readBone(ch, 'FACIAL_C_LipUpper', _vUC);
+          const hasLC = readBone(ch, 'FACIAL_C_LipLower', _vLC);
+          _vMid.copy(_vCL).lerp(_vCR, 0.5);
+          _vAxisR.subVectors(_vCR, _vCL);
+          const mouthW = Math.max(0.025 * us, _vAxisR.length());
+          _vAxisR.normalize();
+
+          // Align UP axis to actual head orientation (brow -> jaw) so lip thickness tracks idle head tilts
+          const hasTop =
+            readBone(ch, 'FACIAL_C_ForeheadMid', _vHeadTop) ||
+            readBone(ch, 'FACIAL_L_ForeheadMid', _vHeadTop);
+          const hasBot = readBone(ch, 'FACIAL_C_Jaw', _vHeadBot);
+          if (hasTop && hasBot) {
+            _vAxisU.subVectors(_vHeadTop, _vHeadBot);
+            const dotR = _vAxisU.dot(_vAxisR);
+            _vAxisU.addScaledVector(_vAxisR, -dotR).normalize();
+          } else {
+            _vAxisU.set(0, 1, 0);
+          }
+          _vAxisF.crossVectors(_vAxisU, _vAxisR).normalize();
+          if (hasBot) {
+            _vPt.subVectors(_vMid, _vHeadBot);
+            if (_vAxisF.dot(_vPt) < 0) _vAxisF.negate();
+          }
+
+          const lipThick = Math.max(0.004 * us, mouthW * 0.145);
+          const openGap = (0.0015 + s.jawOpen * 0.017) * us;
+          const puckerAmt = ex.pucker ?? 0;
+          const protAmt = ex.lipProtrusion ?? puckerAmt * 0.6;
+          const bowAmt = ex.upperBow ?? 0;
+          const twistAmt = ex.lipTwist ?? 0;
+
+          if (!hasUC) {
+            _vUC
+              .copy(_vMid)
+              .addScaledVector(_vAxisR, twistAmt * 0.003 * us)
+              .addScaledVector(_vAxisU, lipThick * 0.42 + openGap * 0.36 + bowAmt * 0.0025 * us)
+              .addScaledVector(_vAxisF, lipThick * 0.38 + protAmt * 0.0045 * us);
+          }
+          if (!hasLC) {
+            _vLC
+              .copy(_vMid)
+              .addScaledVector(_vAxisR, twistAmt * 0.003 * us)
+              .addScaledVector(_vAxisU, -(lipThick * 0.42 + openGap * 0.64))
+              .addScaledVector(_vAxisF, lipThick * 0.34 + protAmt * 0.0045 * us);
+          }
+          if (!readBone(ch, 'FACIAL_L_LipUpperOuter', _vUL)) {
+            _vUL
+              .copy(_vCL)
+              .lerp(_vUC, 0.5)
+              .addScaledVector(_vAxisU, lipThick * 0.18 + openGap * 0.12)
+              .addScaledVector(_vAxisF, lipThick * 0.16 + protAmt * 0.0028 * us);
+          }
+          if (!readBone(ch, 'FACIAL_R_LipUpperOuter', _vUR)) {
+            _vUR
+              .copy(_vCR)
+              .lerp(_vUC, 0.5)
+              .addScaledVector(_vAxisU, lipThick * 0.18 + openGap * 0.12)
+              .addScaledVector(_vAxisF, lipThick * 0.16 + protAmt * 0.0028 * us);
+          }
+          if (!readBone(ch, 'FACIAL_L_LipLowerOuter', _vLL)) {
+            _vLL
+              .copy(_vCL)
+              .lerp(_vLC, 0.5)
+              .addScaledVector(_vAxisU, -(lipThick * 0.16 + openGap * 0.22))
+              .addScaledVector(_vAxisF, lipThick * 0.14 + protAmt * 0.0028 * us);
+          }
+          if (!readBone(ch, 'FACIAL_R_LipLowerOuter', _vLR)) {
+            _vLR
+              .copy(_vCR)
+              .lerp(_vLC, 0.5)
+              .addScaledVector(_vAxisU, -(lipThick * 0.16 + openGap * 0.22))
+              .addScaledVector(_vAxisF, lipThick * 0.14 + protAmt * 0.0028 * us);
+          }
+
+          // Update 8 spline anchor node dots
+          const nAttr = lipNodesGeo.getAttribute('position') as THREE.BufferAttribute;
+          nAttr.setXYZ(0, _vCL.x, _vCL.y, _vCL.z);
+          nAttr.setXYZ(1, _vCR.x, _vCR.y, _vCR.z);
+          nAttr.setXYZ(2, _vUL.x, _vUL.y, _vUL.z);
+          nAttr.setXYZ(3, _vUC.x, _vUC.y, _vUC.z);
+          nAttr.setXYZ(4, _vUR.x, _vUR.y, _vUR.z);
+          nAttr.setXYZ(5, _vLL.x, _vLL.y, _vLL.z);
+          nAttr.setXYZ(6, _vLC.x, _vLC.y, _vLC.z);
+          nAttr.setXYZ(7, _vLR.x, _vLR.y, _vLR.z);
+          nAttr.needsUpdate = true;
+          lipNodesMat.size = Math.max(0.004, 0.007 * us);
+
+          const pAttr = lipGeo.getAttribute('position') as THREE.BufferAttribute;
+          const smileVal = ex.smile ?? 0;
+          const openVal = s.jawOpen;
+          if (openVal > 0.15) {
+            lipMat.color.setHex(0xe09f3e);
+            lipWireMat.color.setHex(0xf4b74a);
+            lipMat.opacity = 0.34;
+          } else if (smileVal > 0.3) {
+            lipMat.color.setHex(0x5eb8e0);
+            lipWireMat.color.setHex(0x88cef0);
+            lipMat.opacity = 0.29;
+          } else {
+            lipMat.color.setHex(0xe07a9b);
+            lipWireMat.color.setHex(0xf0a6bd);
+            lipMat.opacity = 0.25;
+          }
+
+          for (let c = 0; c <= LIP_RIBBON_COLS; c += 1) {
+            const t = c / LIP_RIBBON_COLS;
+            const arch = Math.sin(t * Math.PI);
+            const funnelAmt = ex.mouthFunnel ?? 0;
+            const pressAmt = ex.mouthPress ?? 0;
+            const rollAmt = ex.mouthRoll ?? 0;
+            // Precise vermilion shaping: Cupid's bow, funnel O rounding, press compression & F/V roll-in
+            const bowDip = Math.exp(-Math.pow((t - 0.5) / 0.08, 2)) * 0.16;
+            const bowPeaks =
+              (Math.exp(-Math.pow((t - 0.38) / 0.07, 2)) +
+                Math.exp(-Math.pow((t - 0.62) / 0.07, 2))) *
+              (0.14 + Math.max(0, bowAmt) * 0.18);
+            const shapeThin = Math.max(0.45, 1 - pressAmt * 0.34 - rollAmt * 0.42);
+            const upperScale = Math.max(0.14, arch * (1 + bowPeaks - bowDip + funnelAmt * 0.16) * shapeThin);
+            const lowerScale = Math.max(0.14, arch * (1.12 + puckerAmt * 0.18 + funnelAmt * 0.22) * shapeThin);
+            const outZ = (0.28 + protAmt * 0.22 + funnelAmt * 0.18 - rollAmt * 0.24) * arch;
+
+            // Upper 5-bone Catmull-Rom spline (inner -> outer vermilion border)
+            evalCatmullRom5(t, _vCL, _vUL, _vUC, _vUR, _vCR, _vPt);
+            pAttr.setXYZ(stride + c, _vPt.x, _vPt.y, _vPt.z);
+            _vPt2.copy(_vPt)
+              .addScaledVector(_vAxisU, lipThick * upperScale)
+              .addScaledVector(_vAxisF, lipThick * outZ);
+            pAttr.setXYZ(c, _vPt2.x, _vPt2.y, _vPt2.z);
+
+            // Lower 5-bone Catmull-Rom spline (inner -> outer vermilion border)
+            evalCatmullRom5(t, _vCL, _vLL, _vLC, _vLR, _vCR, _vPt);
+            const base = stride * 2;
+            pAttr.setXYZ(base + c, _vPt.x, _vPt.y, _vPt.z);
+            _vPt2.copy(_vPt)
+              .addScaledVector(_vAxisU, -lipThick * lowerScale)
+              .addScaledVector(_vAxisF, lipThick * (outZ + 0.02 * arch));
+            pAttr.setXYZ(base + stride + c, _vPt2.x, _vPt2.y, _vPt2.z);
+          }
+          pAttr.needsUpdate = true;
+        }
+      } else {
+        bonePts.visible = false;
+        boneLines.visible = false;
+        gazeLines.visible = false;
+        lipSurface.visible = false;
+        lipWire.visible = false;
+        lipNodes.visible = false;
+      }
+      renderer.render(scene, camera);
+      rafId = requestAnimationFrame(animate);
+    };
+    rafId = requestAnimationFrame(animate);
+
+    const onDblClick = () => applyCameraPreset('body');
+    renderer.domElement.addEventListener('dblclick', onDblClick);
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.max(1, entry.contentRect.width);
+      const h = Math.max(1, entry.contentRect.height);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    ro.observe(container);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      renderer.domElement.removeEventListener('dblclick', onDblClick);
+      controls.dispose();
+      bonePtsGeo.dispose();
+      bonePtsMat.dispose();
+      boneLinesGeo.dispose();
+      boneLinesMat.dispose();
+      gazeLinesGeo.dispose();
+      gazeLinesMat.dispose();
+      lipGeo.dispose();
+      lipMat.dispose();
+      lipWireGeo.dispose();
+      lipWireMat.dispose();
+      lipNodesGeo.dispose();
+      lipNodesMat.dispose();
+      if (activeCharRef.current) {
+        activeCharRef.current.dispose();
+        scene.remove(activeCharRef.current);
+        activeCharRef.current = null;
+      }
+      engine.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  // Camera framing updates
+  useEffect(() => {
+    applyCameraPreset(cameraMode);
+  }, [cameraMode, resetSignal]);
+
+  // Load standing-idle.glb via SplatClipLoader (from user-attached file OR auto-probed URL)
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    let cancelled = false;
+
+    const attachIdleToActive = (clip: SplatClip, label: string) => {
+      activeClipRef.current = clip;
+      idleSourceLabelRef.current = label;
+      const ch = activeCharRef.current;
+      if (ch) {
+        ch.play(clip, { loop: true });
+        ch.armature.forcePoseRefresh();
+        applyCameraPreset(cameraModeRef.current);
+      }
+      const channels = clip.numBones * 2;
+      setReport((prev) => ({
+        ...prev,
+        idleLoaded: true,
+        idleLabel: label,
+        idleFrames: clip.numFrames,
+        idleBones: clip.numBones,
+        idleChannels: channels,
+      }));
+    };
+
+    const loadIdle = async () => {
+      const loader = new SplatClipLoader().setEngine(engine);
+
+      if (idleFile) {
+        try {
+          setLoadingText(`Decoding ${idleFile.name}...`);
+          const clip = await loader.parseAsync(idleFile.buffer.slice(0), idleFile.name);
+          if (!cancelled) attachIdleToActive(clip, idleFile.name);
+        } catch (err) {
+          if (!cancelled) {
+            const msg = `Failed to load clip ${idleFile.name}: ${
+              err instanceof Error ? err.message : String(err)
+            }`;
+            setReport((prev) => ({ ...prev, idleLoaded: false, error: msg }));
+          }
+        } finally {
+          if (!cancelled) setLoadingText(null);
+        }
+        return;
+      }
+
+      // Probe standard local paths if the file is placed under /public
+      for (const url of STANDING_IDLE_URLS) {
+        try {
+          const res = await fetch(url, { method: 'HEAD' });
+          if (!res.ok) continue;
+          const ct = res.headers.get('content-type') ?? '';
+          if (ct.includes('text/html')) continue;
+          const clip = await loader.loadAsync(url);
+          if (!cancelled) attachIdleToActive(clip, url);
+          return;
+        } catch {
+          // Try next path
+        }
+      }
+    };
+
+    loadIdle();
+    return () => {
+      cancelled = true;
+    };
+  }, [idleFile]);
+
+  // Load selected Pinoc .vsplat via VSplatLoader & install exact poseModifier contract
+  useEffect(() => {
+    const engine = engineRef.current;
+    const scene = sceneRef.current;
+    if (!engine || !scene) return;
+    let cancelled = false;
+
+    const clearCurrentChar = () => {
+      if (activeCharRef.current) {
+        activeCharRef.current.armature.poseModifier = null;
+        scene.remove(activeCharRef.current);
+        activeCharRef.current.dispose();
+        activeCharRef.current = null;
+      }
+    };
+
+    const mountCharacter = (character: SplatCharacter, sourceLabel: string) => {
+      if (cancelled) {
+        character.dispose();
+        return;
+      }
+      clearCurrentChar();
+
+      const armature = character.armature;
+      const rigNames = armature.rigBoneNames;
+      const facialCount = rigNames.filter((n) => n.startsWith('FACIAL_')).length;
+      const indices = resolveFacialDriverIndices(armature);
+      activeFacialNamesRef.current = indices.facialBoneNames;
+      const rigSet = new Set(rigNames);
+      activeBoneEdgesRef.current = RIG_BONE_MESH_EDGES.filter(
+        ([a, b]) => rigSet.has(a) && rigSet.has(b)
+      ).map(([a, b]) => [a, b]);
+
+      // Install EXACT Kumsenye poseModifier using rigBoneNames indices ONLY
+      armature.poseModifier = (pose, _arm, _dt) => {
+        applyKumsenyeFacePose(
+          pose,
+          indices,
+          sampleRef.current,
+          gainRef.current,
+          unitScaleRef.current,
+          extrasRef.current
+        );
+      };
+
+      scene.add(character);
+      activeCharRef.current = character;
+
+      if (activeClipRef.current) {
+        character.play(activeClipRef.current, { loop: true });
+      } else {
+        // Synthesize 1-frame rest-pose clip so poseModifier drives facial bones live immediately
+        try {
+          const restClip = buildRestPoseClip(armature);
+          character.play(restClip, { loop: true });
+        } catch {
+          // Leave rest pose if clip construction fails
+        }
+      }
+      armature.forcePoseRefresh();
+
+      const clip = activeClipRef.current;
+      pushReport({
+        loaded: true,
+        sourceLabel,
+        totalBones: rigNames.length,
+        facialBones: facialCount,
+        facialBoneNames: indices.facialBoneNames,
+        matchedDriverBones: indices.matchedCount,
+        missingDriverBones: indices.missingNames,
+        idleLoaded: Boolean(clip),
+        idleLabel: idleSourceLabelRef.current,
+        idleFrames: clip?.numFrames ?? 0,
+        idleBones: clip?.numBones ?? 0,
+        idleChannels: clip ? clip.numBones * 2 : 0,
+        error:
+          indices.missingNames.length > 0
+            ? `Missing driver bones in rigBoneNames: ${indices.missingNames.join(', ')}`
+            : null,
+      });
+
+      applyCameraPreset(cameraMode);
+    };
+
+    const loadChar = async () => {
+      const loader = new VSplatLoader().setEngine(engine);
+
+      if (vsplatFile) {
+        try {
+          setLoadingText(`Loading ${vsplatFile.name} via VSplatLoader...`);
+          const character = await loader.parseAsync(vsplatFile.buffer.slice(0), vsplatFile.name);
+          mountCharacter(character, vsplatFile.name);
+        } catch (err) {
+          clearCurrentChar();
+          pushReport({
+            ...EMPTY_VSPLAT_REPORT,
+            idleLoaded: Boolean(activeClipRef.current),
+            idleLabel: idleSourceLabelRef.current,
+            idleFrames: activeClipRef.current?.numFrames ?? 0,
+            idleBones: activeClipRef.current?.numBones ?? 0,
+            idleChannels: activeClipRef.current ? activeClipRef.current.numBones * 2 : 0,
+            error: `VSplatLoader failed for ${vsplatFile.name}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          });
+        } finally {
+          if (!cancelled) setLoadingText(null);
+        }
+        return;
+      }
+
+      // Probe standard local asset paths so placed binaries load automatically
+      const candidates = getCandidateVSplatUrls(head);
+      setLoadingText(`Checking local vsplat paths for ${head.name}...`);
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url, { method: 'HEAD' });
+          if (!res.ok) continue;
+          const ct = res.headers.get('content-type') ?? '';
+          if (ct.includes('text/html')) continue;
+          const character = await loader.loadAsync(url);
+          if (!cancelled) mountCharacter(character, url);
+          setLoadingText(null);
+          return;
+        } catch {
+          // Try next candidate path
+        }
+      }
+
+      if (!cancelled) {
+        clearCurrentChar();
+        setLoadingText(null);
+        const clip = activeClipRef.current;
+        pushReport({
+          ...EMPTY_VSPLAT_REPORT,
+          idleLoaded: Boolean(clip),
+          idleLabel: idleSourceLabelRef.current,
+          idleFrames: clip?.numFrames ?? 0,
+          idleBones: clip?.numBones ?? 0,
+          idleChannels: clip ? clip.numBones * 2 : 0,
+          error: `No .vsplat attached for ${head.name}. Expected ${head.id}.vsplat (tried ${candidates[0]}).`,
+        });
+      }
+    };
+
+    loadChar();
+    return () => {
+      cancelled = true;
+    };
+  }, [head.id, vsplatFile]);
+
+  // Force immediate pose refresh on every expression or gain update
+  useEffect(() => {
+    const ch = activeCharRef.current;
+    if (ch) {
+      ch.armature.forcePoseRefresh();
+    }
+  }, [
+    sample.jawOpen,
+    sample.mouthWide,
+    sample.browRaise,
+    sample.blink,
+    blinkLeft,
+    blinkRight,
+    pucker,
+    browDown,
+    eyeWide,
+    smile,
+    cheekRaise,
+    lipLiftLeft,
+    lipLiftRight,
+    lipTwist,
+    lipProtrusion,
+    upperBow,
+    gazeX,
+    gazeY,
+    browRaiseLeft,
+    browRaiseRight,
+    cheekSquintLeft,
+    cheekSquintRight,
+    noseSneer,
+    jawShift,
+    mouthFunnel,
+    mouthPress,
+    mouthRoll,
+    muscleMap,
+    lipOffsetY,
+    lipOffsetZ,
+    gain,
+  ]);
+
+  return (
+    <div
+      className={`relative h-full w-full ${
+        dragOver ? 'ring-2 ring-inset ring-[#e09f3e]/70' : ''
+      }`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const files = Array.from(e.dataTransfer.files ?? []).filter((f) =>
+          /\.(vsplat|glb)$/i.test(f.name)
+        );
+        if (files.length > 0 && onDropFiles) {
+          onDropFiles(files);
+        }
+      }}
+    >
+      <div
+        ref={containerRef}
+        className="h-full w-full cursor-grab active:cursor-grabbing touch-none"
+        aria-label="Pinoc vsplat 360 degree stage"
+      />
+
+      {/* Printed on-stage status/errors — NEVER a silent blank */}
+      {(loadingText || !report.loaded || report.error) && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6">
+          <div className="pointer-events-auto max-w-md rounded-xl border border-white/12 bg-[#14161a]/92 backdrop-blur-md p-6 text-left space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className={`h-5 w-5 shrink-0 mt-0.5 ${
+                  loadingText ? 'text-[#e09f3e]' : 'text-[#d96b67]'
+                }`}
+              />
+              <div className="space-y-1">
+                <h2 className="font-display text-base font-semibold text-[#eceef0]">
+                  {loadingText
+                    ? loadingText
+                    : report.loaded
+                      ? `${head.name} loaded with warnings`
+                      : `${head.name}.vsplat not attached`}
+                </h2>
+                <p className="text-xs text-[#a1a7b3] leading-relaxed">
+                  {report.error ??
+                    'Attach the real Pinoc .vsplat binaries and standing-idle.glb below, or drag and drop all files directly onto this stage.'}
+                </p>
+              </div>
+            </div>
+
+            {!loadingText && (
+              <>
+                <div className="rounded-lg border border-white/8 bg-[#111214] p-3 text-[11px] font-mono-tabular text-[#a1a7b3] space-y-1">
+                  <div className="flex justify-between gap-4">
+                    <span>Engine</span>
+                    <span className="text-[#eceef0]">@viggle/splat-engine-three</span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span>Active cast</span>
+                    <span className={report.loaded ? 'text-[#6E9B7B]' : 'text-[#f0a09d]'}>
+                      {report.loaded
+                        ? `${report.totalBones} bones (${report.facialBones} facial)`
+                        : 'Missing .vsplat'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span>Idle clip</span>
+                    <span className={report.idleLoaded ? 'text-[#6E9B7B]' : 'text-[#e09f3e]'}>
+                      {report.idleLoaded
+                        ? `${report.idleLabel} (${report.idleChannels} ch)`
+                        : 'standing-idle.glb not attached'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span>Driver</span>
+                    <span className="text-[#eceef0]">
+                      poseModifier · rigBoneNames · {gain.toFixed(1)}×
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onPickVSplat}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#e09f3e] px-3.5 py-2 text-xs font-semibold text-[#111214] hover:bg-[#eab056] cursor-pointer"
+                  >
+                    <FileBox className="h-3.5 w-3.5" />
+                    Attach .vsplat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onPickIdle}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-white/[0.05] px-3.5 py-2 text-xs font-medium text-[#eceef0] hover:bg-white/[0.1] cursor-pointer"
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    Attach standing-idle.glb
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-[#707784] flex items-center gap-1.5">
+                  <Upload className="h-3 w-3 shrink-0" />
+                  Tip: drop all 6 .vsplat files + standing-idle.glb together to auto-bind.
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
