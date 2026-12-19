@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — Vehicle Builder + Designer</title>
+<style>
+  body{margin:0;background:#0b0908;color:#f3e2c7;font-family:system-ui;padding:12px}
+  #stageWrap{position:relative;width:700px;max-width:100%}
+  canvas{background:#120c08;border:1px solid #3a2a1a;border-radius:14px;display:block}
+  .hud{position:absolute;font-family:Georgia,serif;pointer-events:none;text-shadow:0 1px 8px #000}
+  #hudPart{top:14px;left:18px;font-size:12px;letter-spacing:.35em;color:#e8c88f;text-transform:uppercase}
+  #hudOpt{bottom:16px;left:0;right:0;text-align:center;font-size:27px;letter-spacing:.14em;color:#ffe9c4}
+  #hudIdx{top:14px;right:18px;font-size:12px;letter-spacing:.25em;color:#a98f68}
+  #hudPaint{bottom:18px;right:18px;font-size:11px;letter-spacing:.2em;color:#c9a97e;text-transform:uppercase}
+  .ghostbtn{background:transparent;color:#c9a97e;border:1px solid #4a3826;padding:5px 12px;cursor:pointer;margin:6px 6px 0 0;border-radius:20px;font-size:12px;letter-spacing:.12em}
+  .ghostbtn:hover{border-color:#c9a97e;color:#ffe9c4}
+  .sw{display:inline-block;width:16px;height:16px;border-radius:50%;border:1px solid #4a3826;cursor:pointer;margin:8px 3px 0;vertical-align:middle}
+  small{color:#8a7358;line-height:1.6;display:block;max-width:700px;font-size:12px;margin-top:8px}
+  kbd{background:#1d140d;border:1px solid #4a3826;padding:0 5px;border-radius:6px;color:#e8c88f}
+</style></head>
+<body>
+<div class="row">
+  <div id="stageWrap">
+    <canvas id="stage" width="700" height="480"></canvas>
+    <div class="hud" id="hudPart">—</div>
+    <div class="hud" id="hudOpt">—</div>
+    <div class="hud" id="hudIdx">—</div>
+    <div class="hud" id="hudPaint"></div>
+  </div>
+</div>
+<span id="swatches"></span>
+<button class="ghostbtn" id="rand">surprise me</button>
+<button class="ghostbtn" id="save">save</button>
+<button class="ghostbtn" id="load">load</button>
+<input type="file" id="file" accept=".json" style="display:none">
+<div id="readout" style="display:none"></div>
+<small>
+  <kbd>←</kbd><kbd>→</kbd> part &nbsp;·&nbsp; <kbd>↑</kbd><kbd>↓</kbd> option &nbsp;·&nbsp; <kbd>Q</kbd>/<kbd>E</kbd> paint &nbsp;·&nbsp; <kbd>Y</kbd> surprise &nbsp;·&nbsp; xbox pad: d-pad + triggers, same idea
+</small>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { createHeroCar } from '../imports/lowrider-broll/car-bundle.mjs';
+import { createLowriderSharedTextures } from '../imports/lowrider-broll/car-bundle.mjs';
+// ---------- THE COMBO SPACE ----------
+const PARTS = [
+  ['variant',   'Sequence paint', ['obsidian', 'satin-crimson', 'gunmetal', 'midnight-chrome']],
+  ['wheels',    'Wheels (sequence)', ['wire-whitewall', 'deep-dish', 'turbine']],
+  ['wheelSize', 'Wheel size',  ['Stock', 'Plus 1', 'Plus 2', 'Donk']],
+  ['stance',    'Stance',      ['Flat stock', 'Front rake', 'Rear squat', 'Slammed', 'Lifted']],
+  ['spoiler',   'Spoiler',     ['None', 'Lip', 'Ducktail', 'Wing', 'Drag wing']],
+  ['exhaust',   'Exhaust',     ['Single', 'Dual tips', 'Side pipes', 'Stacks']],
+  ['trim',      'Trim',        ['Chrome', 'Gold', 'Blackout', 'None']],
+  ['glow',      'Underglow',   ['Off', 'Red', 'Gold', 'Ice blue', 'Green']],
+  ['plate',     'Plate',       ['LOTTY', 'DARKO', 'KMSNYE', 'TABALTIA', 'EMPIRE', '1']],
+  ['horn',      'Horn',        ['Stock', 'La Cucaracha', 'Dixie', 'Train']],
+];
+const PALETTE = [
+  ['Satin Red', 0x7a1016], ['Candy Apple', 0xa41220], ['Midnight', 0x0d1020], ['Pearl White', 0xe8e4da],
+  ['Jet Black', 0x0a0a0c], ['Gold Flake', 0xc9a227], ['Royal Purple', 0x2a1040], ['Forest', 0x123524],
+  ['Cream', 0xe6d7b8], ['Steel Blue', 0x35506b], ['Burnt Orange', 0xb5501c], ['Pink Pearl', 0xd8a7b8],
+];
+const CHANNELS = ['body', 'accent', 'wheels', 'glass'];
+let V = {}; PARTS.forEach(([k, , opts]) => V[k] = 0);
+let paint = { body: 0, accent: 1, wheels: 5, glass: 2 };
+let heroRig = null, heroTex = null, lastVariant = -1, lastWheelStyle = -1;
+let sel = 0, channel = -1; // channel -1 = parts mode
+let slowmo = 1;
+const readout = document.getElementById('readout');
+function combos() { let n = PARTS.reduce((a, [, , o]) => a * o.length, 1); return n * Math.pow(PALETTE.length, 3) * 4; }
+function showSel() {
+  const hp = document.getElementById('hudPart'), ho = document.getElementById('hudOpt'),
+        hi = document.getElementById('hudIdx'), hn = document.getElementById('hudPaint');
+  if (channel >= 0) {
+    const ch = CHANNELS[channel];
+    hp.textContent = 'paint · ' + ch; ho.textContent = PALETTE[paint[ch]][0];
+    hi.textContent = ''; hn.textContent = 'q / e — channel';
+  } else {
+    const [k, label, opts] = PARTS[sel];
+    hp.textContent = label; ho.textContent = opts[V[k]];
+    hi.textContent = (sel + 1) + ' / ' + PARTS.length; hn.textContent = '';
+  }
+  slowmo = 1; // every selection change: the car slows to a drift so you can look
+}
+// ---------- 3D ----------
+const cv = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
+renderer.setSize(700, 480);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a0a12);
+const camera = new THREE.PerspectiveCamera(42, 700 / 480, 0.1, 100);
+scene.add(new THREE.AmbientLight(0x40342a, 0.9));
+const key = new THREE.DirectionalLight(0xffdfae, 1.5); key.position.set(4, 6, 5); scene.add(key);
+const rim = new THREE.DirectionalLight(0xff2233, 1.6); rim.position.set(-5, 2, -4); scene.add(rim);
+// ---- THE GARAGE: warm wood, brick, neon, rain on the window ----
+scene.background = new THREE.Color(0x120c08);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 12), new THREE.MeshStandardMaterial({ color: 0x2e2018, roughness: 0.85 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+// floorboards
+{ const lb = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(16, 12, 16, 1)), new THREE.LineBasicMaterial({ color: 0x2e1f13 }));
+  lb.rotation.x = -Math.PI / 2; lb.position.y = 0.01; scene.add(lb); }
+const brickMat = new THREE.MeshStandardMaterial({ color: 0x5a2e22, roughness: 0.95 });
+const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.8 });
+const backWall = new THREE.Mesh(new THREE.PlaneGeometry(16, 5.4), brickMat); backWall.position.set(0, 2.7, -4.2); scene.add(backWall);
+for (const sx of [-1, 1]) { const w = new THREE.Mesh(new THREE.PlaneGeometry(12, 5.4), woodMat); w.rotation.y = sx * Math.PI / 2; w.position.set(sx * 8, 2.7, 0); scene.add(w); }
+// workbench + shelf + tires + crates (the cozy clutter)
+const bench = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.12, 0.9), woodMat); bench.position.set(-4.6, 1.0, -3.9); scene.add(bench);
+for (const bx of [-6.1, -3.1]) { const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.0, 0.8), woodMat); leg.position.set(bx, 0.5, -3.9); scene.add(leg); }
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 0.5), woodMat); shelf.position.set(4.9, 2.2, -4.0); scene.add(shelf);
+const canCols = [0xa41220, 0xc9a227, 0x35506b, 0xe8e4da, 0x123524];
+canCols.forEach((c, i) => { const can = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.26, 10), new THREE.MeshStandardMaterial({ color: c, roughness: 0.4, metalness: 0.5 })); can.position.set(4.0 + i * 0.45, 2.37, -4.0); scene.add(can); });
+for (let i = 0; i < 3; i++) { const tire = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.13, 10, 22), new THREE.MeshStandardMaterial({ color: 0x0b0b0d, roughness: 0.92 })); tire.position.set(6.6, 0.35 + i * 0.27, -3.2); tire.rotation.x = 0.2; scene.add(tire); }
+const tool = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.5), new THREE.MeshStandardMaterial({ color: 0x8a1420, roughness: 0.4, metalness: 0.4 }));
+tool.position.set(6.2, 0.28, 1.8); scene.add(tool);
+// window with rain — streaks fall outside the glass, city glow behind
+const winGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.7), new THREE.MeshBasicMaterial({ color: 0x1c2a44 }));
+winGlow.position.set(3.4, 3.1, -4.18); scene.add(winGlow);
+const winFrame = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.9, 0.08), woodMat); winFrame.position.set(3.4, 3.1, -4.22); scene.add(winFrame);
+const RAIN_N = 130, rainPos = new Float32Array(RAIN_N * 3), rainSeed = [];
+for (let i = 0; i < RAIN_N; i++) { rainSeed.push([3.4 + (Math.random() - 0.5) * 2.5, 2.3 + Math.random() * 1.7, -4.1]); }
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+const rain = new THREE.Points(rainGeo, new THREE.PointsMaterial({ color: 0x9db8dd, size: 0.045, transparent: true, opacity: 0.8 }));
+scene.add(rain);
+// neon sign on the brick — the studio name, warm red
+function neonTexture(text, color) {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 256;
+  const x = c.getContext('2d');
+  x.clearRect(0, 0, 1024, 256);
+  x.font = 'bold 150px Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.shadowColor = color; x.shadowBlur = 42; x.strokeStyle = color; x.lineWidth = 5;
+  x.strokeText(text, 512, 128); x.shadowBlur = 16; x.strokeText(text, 512, 128);
+  x.shadowBlur = 0; x.strokeStyle = '#ffd9d0'; x.lineWidth = 2; x.strokeText(text, 512, 128);
+  return new THREE.CanvasTexture(c);
+}
+const neon = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 1.35), new THREE.MeshBasicMaterial({ map: neonTexture('KUMSENYE', '#ff2a22'), transparent: true }));
+neon.position.set(-1.6, 3.6, -4.14); scene.add(neon);
+const neonLight = new THREE.PointLight(0xff352a, 26, 12); neonLight.position.set(-1.6, 3.4, -3.0); scene.add(neonLight);
+// warm hanging lamp over the car
+const lampCord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.6, 6), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+lampCord.position.set(0, 4.6, 0); scene.add(lampCord);
+const shade = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.4, 20, 1, true), new THREE.MeshStandardMaterial({ color: 0x1e4634, roughness: 0.35, metalness: 0.6, side: THREE.DoubleSide }));
+shade.position.set(0, 3.8, 0); scene.add(shade);
+const bulb = new THREE.PointLight(0xffb45e, 60, 16); bulb.position.set(0, 3.55, 0); scene.add(bulb);
+const bulbMesh = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 10), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+bulbMesh.position.set(0, 3.6, 0); scene.add(bulbMesh);
+let car = null, spin = true, ang = 2.35;
+const M = (c, r = 0.5, m = 0.3) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
+function build() {
+  if (!heroTex) heroTex = createLowriderSharedTextures(4);
+  // remove add-on group only — the hero car itself persists unless variant/wheels change
+  if (car) { scene.remove(car); car.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+  car = new THREE.Group();
+  if (!heroRig || lastVariant !== V.variant || lastWheelStyle !== V.wheels) {
+    if (heroRig) scene.remove(heroRig.root);
+    heroRig = createHeroCar({ variant: ['obsidian', 'satin-crimson', 'gunmetal', 'midnight-chrome'][V.variant], textures: heroTex, enableSpotLights: true, enableUnderglowLight: true, wheelStyle: ['wire-whitewall', 'deep-dish', 'turbine'][V.wheels] });
+    lastVariant = V.variant; lastWheelStyle = V.wheels;
+  }
+  // the hero car faces -Z in its own rig; turn it so its nose reads +X like the garage view expects
+  heroRig.root.rotation.y = Math.PI / 2;
+  car.add(heroRig.root);
+  heroRig.updateVisuals({ speedMps: 0, distanceTraveled: 0, steerAngleRad: 0, brakeAmount: 0, heave: 0, pitchRad: 0, rollRad: 0, headlightsOn: true, underglowBoost: 1.0 });
+  const stanceY = [0, 0, 0, -0.14, 0.22][V.stance];
+  car.position.y = stanceY;
+  if (V.stance === 1) car.rotation.z = 0.02; if (V.stance === 2) car.rotation.z = -0.02;
+  const L = 4.6;
+  const accCol = PALETTE[paint.accent][1];
+  const accMat = M(accCol, 0.35, 0.4);
+  const chrome = V.trim === 0 ? M(0xd8d8e0, 0.15, 0.95) : V.trim === 1 ? M(0xd4af37, 0.2, 0.95) : V.trim === 2 ? M(0x111114, 0.4, 0.6) : M(accCol, 0.4, 0.4);
+  // spoiler add-on (nose = +X after the rig turn)
+  if (V.spoiler > 0) {
+    const h = [0, 0.1, 0.16, 0.42, 0.5][V.spoiler];
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 1.8), accMat);
+    sp.position.set(-L / 2 + 0.15, 1.05 + h, 0); if (V.spoiler === 2) sp.rotation.z = 0.35; car.add(sp);
+    if (V.spoiler >= 3) for (const s2 of [0.7, -0.7]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, h, 0.08), chrome); post.position.set(-L / 2 + 0.15, 1.05 + h / 2, s2); car.add(post); }
+  }
+  // exhaust add-on
+  if (V.exhaust === 1) for (const s2 of [0.5, -0.5]) { const e = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.3, 10), chrome); e.rotation.z = Math.PI / 2; e.position.set(-L / 2 - 0.12, 0.3, s2); car.add(e); }
+  if (V.exhaust === 2) for (const s2 of [0.97, -0.97]) { const e = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, L * 0.8, 10), chrome); e.rotation.z = Math.PI / 2; e.position.set(0, 0.28, s2); car.add(e); }
+  if (V.exhaust === 3) for (const s2 of [0.5, -0.5]) { const e = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.1, 10), chrome); e.position.set(-L / 2 + 0.4, 1.2, s2); car.add(e); }
+  // extra designer underglow (the rig has its own; this is the designer's color layer)
+  if (V.glow > 0) {
+    const gcol = [0, 0xff2020, 0xd4af37, 0x66ccff, 0x33ff66][V.glow];
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(L * 1.05, 2.6), new THREE.MeshBasicMaterial({ color: gcol, transparent: true, opacity: 0.22 }));
+    glow.rotation.x = -Math.PI / 2; glow.position.y = 0.03; car.add(glow);
+  }
+  scene.add(car);
+}
+// the design pixel system: rims are drawn pixel by pixel on a tiny canvas —
+// cheap, infinite, and every pattern is a preset in the combo space.
+function makeRimTexture(style, color) {
+  const c = document.createElement('canvas'); c.width = c.height = 48;
+  const x = c.getContext('2d');
+  x.fillStyle = '#101014'; x.fillRect(0, 0, 48, 48);
+  x.fillStyle = color; x.strokeStyle = color; x.lineWidth = 2;
+  x.beginPath(); x.arc(24, 24, 21, 0, 7); x.stroke();
+  const spoke = (a) => { x.beginPath(); x.moveTo(24, 24); x.lineTo(24 + Math.cos(a) * 20, 24 + Math.sin(a) * 20); x.stroke(); };
+  if (style === 0) for (let i = 0; i < 16; i++) spoke(i / 16 * Math.PI * 2);          // wire
+  if (style === 1) { x.beginPath(); x.arc(24, 24, 13, 0, 7); x.fill(); x.fillStyle = '#101014'; x.beginPath(); x.arc(24, 24, 5, 0, 7); x.fill(); } // deep dish
+  if (style === 2) for (let i = 0; i < 5; i++) spoke(i / 5 * Math.PI * 2);            // blade
+  if (style === 3) { x.beginPath(); x.arc(24, 24, 17, 0, 7); x.stroke(); for (let i = 0; i < 6; i++) { x.beginPath(); x.arc(24 + Math.cos(i) * 10, 24 + Math.sin(i) * 10, 2.4, 0, 7); x.fill(); } } // steelie holes
+  if (style === 4) for (let i = 0; i < 10; i++) spoke(i / 10 * Math.PI * 2);          // dayton
+  if (style === 5) { x.beginPath(); x.arc(24, 24, 20, 0, 7); x.fill(); }              // moon disc
+  x.fillStyle = '#ddd'; x.beginPath(); x.arc(24, 24, 3, 0, 7); x.fill();
+  const t = new THREE.CanvasTexture(c); return t;
+}
+// ---------- input: keyboard + xbox pad, one model ----------
+const sw = document.getElementById('swatches');
+PALETTE.forEach(([name, hex], i) => { const s = document.createElement('span'); s.className = 'sw'; s.title = name; s.style.background = '#' + hex.toString(16).padStart(6, '0'); s.onclick = () => { if (channel >= 0) { paint[CHANNELS[channel]] = i; build(); showSel(); } }; sw.appendChild(s); });
+function flip(d) {
+  if (channel >= 0) { const ch = CHANNELS[channel]; paint[ch] = (paint[ch] + d + PALETTE.length) % PALETTE.length; }
+  else { const [k, , opts] = PARTS[sel]; V[k] = (V[k] + d + opts.length) % opts.length; }
+  build(); showSel();
+}
+function moveSel(d) {
+  if (channel >= 0) { channel = (channel + d + CHANNELS.length) % (CHANNELS.length + 1); if (channel === CHANNELS.length) channel = -1; }
+  else sel = (sel + d + PARTS.length) % PARTS.length;
+  showSel();
+}
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp') { flip(1); e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { flip(-1); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { moveSel(1); e.preventDefault(); }
+  else if (e.key === 'ArrowLeft') { moveSel(-1); e.preventDefault(); }
+  else if (e.key === 'q' || e.key === 'Q') { channel = channel < 0 ? 0 : (channel + 1) % (CHANNELS.length + 1); if (channel === CHANNELS.length) channel = -1; showSel(); }
+  else if (e.key === 'e' || e.key === 'E') { channel = channel < 0 ? 0 : (channel + 1) % (CHANNELS.length + 1); if (channel === CHANNELS.length) channel = -1; showSel(); }
+  else if (e.key === 'y' || e.key === 'Y') randomize();
+  else if (e.key === 'x' || e.key === 'X') spin = !spin;
+});
+function randomize() { PARTS.forEach(([k, , o]) => V[k] = Math.floor(Math.random() * o.length)); CHANNELS.forEach(ch => paint[ch] = Math.floor(Math.random() * PALETTE.length)); build(); showSel(); }
+let prevPad = {};
+function pollPad() {
+  const pad = navigator.getGamepads && [...navigator.getGamepads()].find(g => g && g.connected);
+  if (!pad) return;
+  const b = i => !!(pad.buttons[i] && pad.buttons[i].pressed);
+  const edge = (name, i) => { const now = b(i); const was = prevPad[name]; prevPad[name] = now; return now && !was; };
+  if (edge('up', 12)) flip(1);
+  if (edge('down', 13)) flip(-1);
+  if (edge('right', 15)) moveSel(1);
+  if (edge('left', 14)) moveSel(-1);
+  if (edge('y', 3)) randomize();
+  if (edge('x', 2)) spin = !spin;
+  const lt = pad.buttons[6] && pad.buttons[6].value > 0.5, rt = pad.buttons[7] && pad.buttons[7].value > 0.5;
+  if (lt && !prevPad.lt) { channel = channel <= 0 ? CHANNELS.length - 1 : channel - 1; showSel(); }
+  if (rt && !prevPad.rt) { channel = channel < 0 ? 0 : (channel + 1) % (CHANNELS.length + 1); if (channel === CHANNELS.length) channel = -1; showSel(); }
+  prevPad.lt = lt; prevPad.rt = rt;
+  const ax = pad.axes[2] || 0; if (Math.abs(ax) > 0.4 && !prevPad.axOn) { flip(ax > 0 ? 1 : -1); prevPad.axOn = true; } else if (Math.abs(ax) < 0.2) prevPad.axOn = false;
+}
+(function loop() {
+  requestAnimationFrame(loop);
+  pollPad();
+  { const t = performance.now() / 1000; const arr = rainGeo.attributes.position.array;
+    for (let i = 0; i < RAIN_N; i++) { const sd = rainSeed[i]; arr[i * 3] = sd[0]; arr[i * 3 + 1] = 2.25 + ((sd[1] - t * 0.55) % 1.7 + 1.7) % 1.7; arr[i * 3 + 2] = sd[2]; }
+    rainGeo.attributes.position.needsUpdate = true; }
+  slowmo = Math.max(0, slowmo - 0.006); // ease back to full turntable speed
+  if (spin) ang += 0.004 * (1 - slowmo * 0.92); // slow-mo at selection: 8% speed, easing out
+  camera.position.set(Math.sin(ang) * 8.4, 2.6, Math.cos(ang) * 8.4);
+  camera.lookAt(0, 0.7, 0);
+  renderer.render(scene, camera);
+})();
+document.getElementById('rand').onclick = randomize;
+document.getElementById('save').onclick = () => {
+  const data = { app: 'kumsenye-vehicle', version: 1, parts: V, paint, combos: combos() };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+  a.download = 'vehicle.json'; a.click(); URL.revokeObjectURL(a.href);
+};
+document.getElementById('load').onclick = () => document.getElementById('file').click();
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => { const j = JSON.parse(t); if (j.app === 'kumsenye-vehicle') { V = { ...V, ...j.parts }; paint = { ...paint, ...j.paint }; build(); showSel(); } });
+};
+build(); showSel();
+window.__vehicle = { get V() { return V; }, get paint() { return paint; }, flip, moveSel, combos, randomize };
+</script>
+</body></html>

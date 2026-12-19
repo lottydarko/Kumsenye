@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+// DRIVE SCENE — replays a ghost-drive rig deterministically for the frame
+// stepper. Same rig, same frame, same image — from any camera (?cam=).
+// Cameras: chase (default), hood, heli. The performance never changes.
+const params = new URLSearchParams(location.search);
+const city = await (await fetch('../cities/' + (params.get('city') || 'starter-city.json'))).json();
+const rig = await (await fetch('../' + (params.get('rig') || 'rigs/drive-rig.json'))).json();
+const CAM = params.get('cam') || 'chase';
+const CELL_M = city.cellMeters || 12, LEVEL_M = 3, N = city.gridSize;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x07070d);
+scene.fog = new THREE.Fog(0x07070d, 120, 460);
+const camera = new THREE.PerspectiveCamera(CAM === 'hood' ? 62 : 55, innerWidth / innerHeight, 0.1, 1200);
+scene.add(new THREE.AmbientLight(0x2a3040, 1.7));
+const moon = new THREE.DirectionalLight(0xbfd0ff, 1.2); moon.position.set(-80, 120, -60); scene.add(moon);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(N * CELL_M, N * CELL_M), new THREE.MeshStandardMaterial({ color: 0x17171b, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.position.set(N * CELL_M / 2, 0, N * CELL_M / 2); scene.add(ground);
+const geo = new THREE.BoxGeometry(CELL_M * 0.92, 1, CELL_M * 0.92);
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+  const lvl = city.heights[y * N + x]; if (!lvl) continue;
+  const h = lvl * LEVEL_M, shade = 0.10 + (lvl / city.maxHeight) * 0.16;
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: new THREE.Color(shade, shade, shade * 1.25), roughness: 0.85, emissive: 0xffb45e, emissiveIntensity: 0.06 }));
+  m.scale.y = h; m.position.set(x * CELL_M + CELL_M / 2, h / 2, y * CELL_M + CELL_M / 2); scene.add(m);
+}
+const car = new THREE.Group();
+const paint = new THREE.MeshStandardMaterial({ color: 0x7a1016, roughness: 0.35, metalness: 0.4 });
+const body = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.55, 1.9), paint); body.position.y = 0.55; car.add(body);
+const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.5, 1.7), new THREE.MeshStandardMaterial({ color: 0x11131c, roughness: 0.15, metalness: 0.6 }));
+cabin.position.set(-0.2, 1.05, 0); car.add(cabin);
+scene.add(car);
+window.__scene = {
+  ready: true, totalFrames: rig.frames.length,
+  setFrame(n) {
+    const f = rig.frames[Math.min(n, rig.frames.length - 1)];
+    car.position.set(f.x, 0, f.z);
+    car.rotation.y = f.heading;
+    car.rotation.z = -f.steer * Math.min(1, Math.abs(f.speed) / 20) * 0.35;
+    const sx = Math.sin(f.heading), cz = Math.cos(f.heading);
+    if (CAM === 'hood') { camera.position.set(f.x + sx * 1.2, 1.15, f.z + cz * 1.2); camera.lookAt(f.x + sx * 30, 1.0, f.z + cz * 30); }
+    else if (CAM === 'heli') { camera.position.set(f.x - sx * 26, 30, f.z - cz * 26); camera.lookAt(f.x, 0, f.z); }
+    else { camera.position.set(f.x - sx * 10, 4.2, f.z - cz * 10); camera.lookAt(f.x + sx * 8, 1.2, f.z + cz * 8); }
+    renderer.render(scene, camera);
+  }
+};
+window.__scene.setFrame(0);
+</script>
+</body></html>

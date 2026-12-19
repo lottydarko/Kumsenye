@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — Ghost Drive</title>
+<style>
+  body{margin:0;background:#101014;color:#eee;font-family:system-ui;padding:12px}
+  canvas{background:#07070d;border:2px solid #333}
+  .row{display:flex;gap:14px;flex-wrap:wrap}
+  button{background:#222;color:#eee;border:1px solid #555;padding:6px 12px;cursor:pointer;margin:4px 4px 4px 0}
+  button:disabled{opacity:.4}
+  small{color:#aaa;line-height:1.5;display:block;max-width:900px}
+  #hud{font-size:15px}
+  kbd{background:#222;border:1px solid #555;padding:0 5px;border-radius:3px}
+</style></head>
+<body>
+<strong>KUMSENYE GHOST DRIVE</strong> — drive it live, the engine remembers every frame.<br><br>
+<div class="row">
+  <canvas id="stage" width="768" height="512"></canvas>
+  <div>
+    <div id="hud">Load a city, then drive.</div>
+    <button id="loadcity">Load starter city</button>
+    <button id="loadfile">Load city.json…</button>
+    <input type="file" id="cfile" accept=".json" style="display:none">
+    <button id="loadveh">Load vehicle.json (your build)…</button>
+    <input type="file" id="vfile" accept=".json" style="display:none"><br>
+    <button id="rec" disabled>● Start recording</button>
+    <button id="play" disabled>▶ Playback ghost</button>
+    <button id="save" disabled>Save drive rig</button>
+    <button id="render" disabled>Render this drive (MP4 in engine)</button>
+    <small>
+      DRIVE: <kbd>W</kbd>/<kbd>↑</kbd> gas · <kbd>S</kbd>/<kbd>↓</kbd> brake/reverse ·
+      <kbd>A</kbd><kbd>D</kbd> steer · Xbox pad: right trigger gas, left trigger
+      brake, left stick steer.<br>
+      Every frame of your drive is recorded as a rig — position, heading,
+      speed, steering, gas, brake — at 24 fps. Playback replays it EXACTLY.
+      Save the rig and the engine renders that same drive from any camera:
+      chase cam, hood cam, helicopter. One performance, infinite angles.<br>
+      Physics are arcade-honest: the car stays a car — 4.6 × 1.9 m, real
+      turning, real drift when you push it. Buildings are solid.
+    </small>
+  </div>
+</div>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js","three/addons/":"../vendor/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { createHeroCar, createLowriderSharedTextures } from '../imports/lowrider-broll/car-bundle.mjs';
+const FPS = 24, CELL_M = 12, LEVEL_M = 3;
+const cv = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(768, 512);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x07070d);
+scene.fog = new THREE.Fog(0x07070d, 120, 460);
+const camera = new THREE.PerspectiveCamera(55, 768 / 512, 0.1, 1200);
+scene.add(new THREE.AmbientLight(0x2a3040, 1.7));
+const moon = new THREE.DirectionalLight(0xbfd0ff, 1.2); moon.position.set(-80, 120, -60); scene.add(moon);
+
+let city = null, solids = []; // solids: {x0,z0,x1,z1} building AABBs in metres
+function buildCity(j) {
+  city = j; solids = [];
+  while (scene.children.length) scene.remove(scene.children[0]);
+  scene.add(new THREE.AmbientLight(0x2a3040, 1.7));
+  const ml = new THREE.DirectionalLight(0xbfd0ff, 1.2); ml.position.set(-80, 120, -60); scene.add(ml);
+  const N = j.gridSize;
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(N * CELL_M, N * CELL_M), new THREE.MeshStandardMaterial({ color: 0x17171b, roughness: 0.95 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.set(N * CELL_M / 2, 0, N * CELL_M / 2); scene.add(ground);
+  const geo = new THREE.BoxGeometry(CELL_M * 0.92, 1, CELL_M * 0.92);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const lvl = j.heights[y * N + x]; if (!lvl) continue;
+    const h = lvl * LEVEL_M, shade = 0.10 + (lvl / j.maxHeight) * 0.16;
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: new THREE.Color(shade, shade, shade * 1.25), roughness: 0.85, emissive: 0xffb45e, emissiveIntensity: 0.06 }));
+    m.scale.y = h; m.position.set(x * CELL_M + CELL_M / 2, h / 2, y * CELL_M + CELL_M / 2); scene.add(m);
+    solids.push({ x0: x * CELL_M + 0.5, z0: y * CELL_M + 0.5, x1: (x + 1) * CELL_M - 0.5, z1: (y + 1) * CELL_M - 0.5 });
+  }
+  buildCar();
+}
+// ---- THE CAR: the real fb91996 hero rig, dressed by the builder's vehicle.json ----
+// Fallback chain (never a dead stage): vehicle.json design -> builder default
+// design -> box placeholder (only if the hero rig itself fails to build).
+const VARIANTS = ['obsidian', 'satin-crimson', 'gunmetal', 'midnight-chrome'];
+const WHEEL_STYLES = ['wire-whitewall', 'deep-dish', 'turbine'];
+let car = null, heroRig = null, heroTex = null, distanceTraveled = 0;
+let design = { variant: 1, wheels: 0 }; // builder defaults: satin-crimson, wire-whitewall
+let designName = 'builder default (satin-crimson)';
+function applyDesign(j) {
+  if (!j || j.app !== 'kumsenye-vehicle' || !j.parts) return false;
+  design = { variant: j.parts.variant ?? 1, wheels: j.parts.wheels ?? 0 };
+  designName = 'vehicle.json';
+  return true;
+}
+function buildCar() {
+  try {
+    if (!heroTex) heroTex = createLowriderSharedTextures(4);
+    if (heroRig) { scene.remove(heroRig.root); heroRig.dispose(); heroRig = null; }
+    if (car) { scene.remove(car); car = null; }
+    heroRig = createHeroCar({ variant: VARIANTS[design.variant], wheelStyle: WHEEL_STYLES[design.wheels], textures: heroTex, enableSpotLights: true, enableUnderglowLight: true });
+    // the rig faces -Z; Ghost Drive heading 0 = +Z travel, so turn the nose around
+    heroRig.root.rotation.y = Math.PI;
+    car = heroRig.root;
+    scene.add(car);
+    hudNote = 'Car: hero lowrider · ' + VARIANTS[design.variant] + ' · ' + WHEEL_STYLES[design.wheels] + ' (' + designName + ')';
+  } catch (e) {
+    heroRig = null;
+    car = new THREE.Group();
+    const paint = new THREE.MeshStandardMaterial({ color: 0x7a1016, roughness: 0.35, metalness: 0.4 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.55, 1.9), paint); body.position.y = 0.55; car.add(body);
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.5, 1.7), new THREE.MeshStandardMaterial({ color: 0x11131c, roughness: 0.15, metalness: 0.6 }));
+    cabin.position.set(-0.2, 1.05, 0); car.add(cabin);
+    const wg = new THREE.CylinderGeometry(0.36, 0.36, 0.25, 14); wg.rotateX(Math.PI / 2);
+    const wm = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.9 });
+    for (const [wx, wz] of [[1.55, 0.95], [1.55, -0.95], [-1.55, 0.95], [-1.55, -0.95]]) {
+      const w = new THREE.Mesh(wg, wm); w.position.set(wx, 0.36, wz); car.add(w);
+    }
+    const hl = new THREE.PointLight(0xffe9b0, 40, 22); hl.position.set(2.6, 0.7, 0); car.add(hl);
+    scene.add(car);
+    hudNote = 'Car: placeholder (hero rig failed: ' + String(e).slice(0, 80) + ')';
+  }
+}
+let hudNote = '';
+// ---- car state + arcade physics (bicycle-ish, drift-capable) ----
+const S = { x: 60, z: 60, heading: 0, speed: 0, steer: 0 };
+function stepCar(inp) {
+  const ACCEL = 14, BRAKE = 22, MAXF = 34, MAXR = -9, DRAG = 0.6;
+  if (inp.gas > 0) S.speed += ACCEL * inp.gas / FPS;
+  if (inp.brake > 0) S.speed += (S.speed > 0.5 ? -BRAKE : -ACCEL * 0.6) * inp.brake / FPS;
+  S.speed -= S.speed * DRAG / FPS * 0.12;
+  S.speed = Math.max(MAXR, Math.min(MAXF, S.speed));
+  if (Math.abs(S.speed) < 0.02 && !inp.gas && !inp.brake) S.speed = 0;
+  S.steer += ((inp.steer * 0.55) - S.steer) * 0.35;
+  const wheelbase = 2.9;
+  if (S.speed !== 0) S.heading -= (S.speed / wheelbase) * Math.tan(S.steer) / FPS;
+  const nx = S.x + Math.sin(S.heading) * S.speed / FPS;
+  const nz = S.z + Math.cos(S.heading) * S.speed / FPS;
+  // buildings are solid: circle vs AABB, stop dead (arcade-honest)
+  let hit = false;
+  for (const b of solids) if (nx > b.x0 - 1.1 && nx < b.x1 + 1.1 && nz > b.z0 - 1.1 && nz < b.z1 + 1.1) { hit = true; break; }
+  if (hit) S.speed = 0; else { S.x = nx; S.z = nz; }
+  const lim = city ? city.gridSize * CELL_M - 4 : 380;
+  S.x = Math.max(4, Math.min(lim, S.x)); S.z = Math.max(4, Math.min(lim, S.z));
+}
+let curGas = 0, curBrake = 0;
+function placeCar() {
+  if (!car) return;
+  car.position.set(S.x, 0, S.z);
+  if (heroRig) {
+    // rig root carries the PI nose-turn; heading rides on updateVisuals yaw.
+    // FLAT RIDE LAW: heave/pitch/roll = 0, always.
+    heroRig.updateVisuals({
+      speedMps: S.speed, distanceTraveled, steerAngleRad: -S.steer,
+      brakeAmount: curBrake, heave: 0, pitchRad: 0, rollRad: 0,
+      yawRad: S.heading, headlightsOn: true, underglowBoost: 1.0,
+    });
+  } else {
+    car.rotation.y = S.heading;
+    car.rotation.z = -S.steer * Math.min(1, Math.abs(S.speed) / 20) * 0.35; // placeholder keeps its roll
+  }
+}
+function chaseCam() {
+  const bx = S.x - Math.sin(S.heading) * 10, bz = S.z - Math.cos(S.heading) * 10;
+  camera.position.set(bx, 4.2, bz);
+  camera.lookAt(S.x + Math.sin(S.heading) * 8, 1.2, S.z + Math.cos(S.heading) * 8);
+}
+// ---- input: keyboard + gamepad ----
+const keys = {};
+addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if (['arrowup','arrowdown',' '].includes(e.key.toLowerCase())) e.preventDefault(); });
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+function readInput() {
+  let gas = 0, brake = 0, steer = 0;
+  if (keys['w'] || keys['arrowup']) gas = 1;
+  if (keys['s'] || keys['arrowdown']) brake = 1;
+  if (keys['a'] || keys['arrowleft']) steer += 1;
+  if (keys['d'] || keys['arrowright']) steer -= 1;
+  const pad = navigator.getGamepads && [...navigator.getGamepads()].find(g => g && g.connected);
+  if (pad) {
+    gas = Math.max(gas, pad.buttons[7] ? pad.buttons[7].value : 0);
+    brake = Math.max(brake, pad.buttons[6] ? pad.buttons[6].value : 0);
+    const ax = pad.axes[0] || 0;
+    if (Math.abs(ax) > 0.12) steer = -ax;
+  }
+  return { gas, brake, steer: Math.max(-1, Math.min(1, steer)) };
+}
+// ---- record / playback ----
+let recording = false, playing = false, rig = [], playIdx = 0, acc = 0, lastTs = 0;
+const hud = document.getElementById('hud');
+function setFrame(n) { // deterministic: replay rig frame n exactly (engine render contract)
+  const f = rig[n]; if (!f) return;
+  S.x = f.x; S.z = f.z; S.heading = f.heading; S.speed = f.speed; S.steer = f.steer;
+  curGas = f.gas || 0; curBrake = f.brake || 0;
+  distanceTraveled = 0; for (let i = 1; i <= n; i++) distanceTraveled += rig[i].speed / FPS;
+  placeCar(); chaseCam(); renderer.render(scene, camera);
+}
+function loop(ts) {
+  requestAnimationFrame(loop);
+  if (!city) return;
+  const dt = Math.min(0.1, (ts - lastTs) / 1000 || 0); lastTs = ts; acc += dt;
+  while (acc >= 1 / FPS) {
+    acc -= 1 / FPS;
+    if (playing) {
+      if (playIdx >= rig.length) { playing = false; document.getElementById('play').textContent = '▶ Playback ghost'; }
+      else setFrame(playIdx++);
+    } else {
+      const inp = readInput();
+      curGas = inp.gas; curBrake = inp.brake;
+      stepCar(inp);
+      distanceTraveled += S.speed / FPS; // wheel spin accumulates from real travel
+      if (recording) rig.push({ x: +S.x.toFixed(3), z: +S.z.toFixed(3), heading: +S.heading.toFixed(4), speed: +S.speed.toFixed(3), steer: +S.steer.toFixed(3), gas: inp.gas, brake: inp.brake });
+      placeCar(); chaseCam(); renderer.render(scene, camera);
+    }
+  }
+  hud.textContent = (recording ? `● REC frame ${rig.length} · ${(Math.abs(S.speed) * 2.237).toFixed(0)} mph`
+    : playing ? `▶ GHOST frame ${playIdx} / ${rig.length}`
+    : `Speed ${(Math.abs(S.speed) * 2.237).toFixed(0)} mph · rig ${rig.length} frames`) + (hudNote ? ' · ' + hudNote : '');
+}
+requestAnimationFrame(loop);
+// ---- UI ----
+const $ = id => document.getElementById(id);
+async function loadStarter() {
+  const j = await (await fetch('../cities/starter-city.json')).json();
+  buildCity(j); S.x = 30; S.z = 30; S.heading = 0; S.speed = 0;
+  $('rec').disabled = false; hud.textContent = 'City loaded. Drive.';
+}
+$('loadcity').onclick = loadStarter;
+$('loadfile').onclick = () => $('cfile').click();
+$('cfile').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => { buildCity(JSON.parse(t)); S.x = 30; S.z = 30; $('rec').disabled = false; }); };
+$('loadveh').onclick = () => $('vfile').click();
+$('vfile').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => {
+    if (applyDesign(JSON.parse(t))) { buildCar(); placeCar(); renderer.render(scene, camera); }
+    else hud.textContent = 'That file is not a kumsenye-vehicle design — car unchanged.';
+  });
+};
+$('rec').onclick = () => {
+  recording = !recording;
+  if (recording) { rig = []; $('rec').textContent = '■ Stop recording'; $('play').disabled = true; $('save').disabled = true; $('render').disabled = true; }
+  else { $('rec').textContent = '● Start recording'; const has = rig.length > 0; $('play').disabled = !has; $('save').disabled = !has; $('render').disabled = !has; }
+};
+$('play').onclick = () => { playing = !playing; playIdx = 0; $('play').textContent = playing ? '■ Stop playback' : '▶ Playback ghost'; };
+function rigJSON() { return { app: 'kumsenye-drive', version: 1, fps: FPS, city: city ? 'city.json' : null, frames: rig }; }
+$('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(rigJSON())], { type: 'application/json' }));
+  a.download = 'drive-rig.json'; a.click(); URL.revokeObjectURL(a.href);
+};
+$('render').onclick = () => {
+  localStorage.setItem('kumsenye-last-drive', JSON.stringify(rigJSON()));
+  hud.textContent = 'Drive rig staged. In the engine: node src/render-drive.mjs — renders this exact drive to MP4.';
+};
+window.__ghost = { loadStarter, getRig: () => rig, state: S, stepCar, setFrame, getCity: () => city,
+  getHero: () => heroRig, getDesign: () => ({ ...design, name: designName }), loadDesign: j => { if (applyDesign(j)) { buildCar(); placeCar(); } return !!heroRig; } };
+</script>
+</body></html>

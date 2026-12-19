@@ -1,0 +1,253 @@
+{
+ "app": "kumsenye-library",
+ "version": 1,
+ "anchor": "person = 1.90 m (see ASSET-SCALE.md)",
+ "lanes": {
+  "mega-pack": "the 109 measured GLBs \u2014 full measures in assets-measures.json",
+  "polyhaven": "CC0 models pulled Dec 18, 2026 (see entries)",
+  "ambientcg": "CC0 materials \u2014 pull pending (redirect wall on the direct zip route)",
+  "lowrider-broll": "imports/lowrider-broll \u2014 the fb91996 Scene 28 build and its assets",
+  "heads": "PREMADE HEADS ONLY (Lotty, Dec 18 2026): real generated/scanned heads, measured and shelved. The primitive parametric head is retired as a cast face \u2014 rig-contract test dummy only.",
+  "lotty": "the rigged Lotty vsplat + idle clip (441 bones) \u2014 the only head that can perform today",
+  "cast": "Pinoc VIGGCHAR vsplats \u2014 VERIFIED Dec 18 2026: identical 441-bone / 355-facial rig to Lotty (jaw, lower lip, mouth, corners, 6 forehead groups all present). Driven by src/lotty-face-driver.md at GAIN 2.0.",
+  "pack-arkit": "Fetched Dec 19 2026 from the v2bm open repo (Apache-2.0 code; assets CC0 / Renderpeople free licence, commercial OK). FBX characters with the FULL 52 ARKit blendshape set \u2014 verified by string scan (jawOpen, eyeBlinkLeft/Right, mouthSmileLeft, browInnerUp, mouthFunnel, cheekPuff present in-file). ARKit jawOpen is literally our contract channel name.",
+  "pack-arkit-glb": "Dec 19 2026: Sophia + Nathan converted FBX->GLB with assimp (local, free). VERIFIED in the GLB files: 61 joints + 52 morph targets each. Morph ORDER inside the GLB was not preserved as names (assimp drops targetNames) \u2014 the Studio brief carries the name->index probe so the app maps channels by testing, not by assuming."
+ },
+ "entries": [
+  {
+   "id": "polyhaven/concrete_road_barrier",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/concrete_road_barrier",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/concrete_road_barrier_02",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/concrete_road_barrier_02",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/covered_car",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/covered_car",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/fire_hydrant",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/fire_hydrant",
+   "files": 8,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/hand_truck",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/hand_truck",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/modular_street_seating",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/modular_street_seating",
+   "files": 14,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/old_military_crate",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/old_military_crate",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/plastic_crate_01",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/plastic_crate_01",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/plastic_crate_02",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/plastic_crate_02",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/rusted_wheel_rim_01",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/rusted_wheel_rim_01",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "polyhaven/rusted_wheel_rim_02",
+   "lane": "polyhaven",
+   "kind": "model",
+   "license": "CC0",
+   "path": "library/polyhaven/rusted_wheel_rim_02",
+   "files": 5,
+   "scale": "unmeasured \u2014 normalize by the 1.90 m person anchor on first use"
+  },
+  {
+   "id": "heads/lotty-hero",
+   "lane": "heads",
+   "kind": "premade head",
+   "path": "library/heads/lotty-hero.glb",
+   "source": "Hunyuan3D-2.1 image-to-3D from lottydarko-headshot.jpg, Nov 23 2026 (his HF account)",
+   "detail": "textured bust, 24,480 verts in the GLB export (202k-vert source), 2 texture images, 4.4 MB",
+   "scale": "local height 1.987 units for the whole bust \u2014 normalize on first use: head portion ~0.24 m, bust sits on the 1.90 m person anchor",
+   "rig": "NONE \u2014 statue until the jaw/brow/lid transplant lands"
+  },
+  {
+   "id": "lotty/vsplat",
+   "lane": "lotty",
+   "kind": "rigged capture",
+   "path": "library/lotty/lotty.vsplat (+ standing-idle.glb)",
+   "detail": "441 bones, 355 facial; jaw/lips/corners/brows measured (src/lotty-face-driver.md)",
+   "rig": "FULL \u2014 driven by the kumsenye-face contract at GAIN 2.0"
+  },
+  {
+   "id": "heads/lotty-hero-deluxe",
+   "lane": "heads",
+   "kind": "premade head",
+   "path": "library/heads/lotty-hero-deluxe.glb",
+   "source": "Hunyuan3D head + fitted donor hair shell, merged Nov 23 2026 (cinematic/hero/hunyuan)",
+   "detail": "2 meshes (head 119,911 verts textured + hair shell 1,391,552 verts), 2 images, 57 MB \u2014 the heavy hero version",
+   "scale": "local height 1.99 units (bust) \u2014 normalize on first use",
+   "rig": "NONE \u2014 statue; morph-transplant candidate after lotty-hero"
+  },
+  {
+   "id": "heads/lotty-trellis",
+   "lane": "heads",
+   "kind": "premade head",
+   "path": "library/heads/lotty-trellis.glb",
+   "source": "TRELLIS image-to-3D statue of Lotty (lotty-model project)",
+   "detail": "1 mesh, 72,016 verts, 2 images, 3.7 MB, full statue at exactly 1.00 local units tall",
+   "scale": "scale x1.90 on use (statue is 1.00 units = the person anchor math applies directly)",
+   "rig": "NONE \u2014 statue; its vsplat sibling (library/lotty) is the rigged one"
+  },
+  {
+   "id": "heads/hero-fullbody-rigged",
+   "lane": "heads",
+   "kind": "full body (head included)",
+   "path": "NOT COPIED \u2014 6.7 MB at ~/workspace/cinematic/hero/hero_rigged.glb",
+   "source": "Grand Archive hero build, Blender rig of record (Nov 2026)",
+   "detail": "117,142 verts, 1 skin, 23 joints, 1.80 units tall, NO texture images (vertex/material finish)",
+   "scale": "1.80 local units ~ full body height",
+   "rig": "BODY rig (23 joints) \u2014 no facial bones; head is part of the body mesh"
+  },
+  {
+   "id": "cast/paris",
+   "lane": "cast",
+   "kind": "rigged vsplat",
+   "path": "library/cast/formation-paris.vsplat",
+   "detail": "441 bones, 355 facial \u2014 rig verified in the harness Dec 18 2026, zero load errors",
+   "rig": "FULL \u2014 same driver as Lotty (jaw+lip pair, corners, lip parting, brows measured)"
+  },
+  {
+   "id": "cast/belly",
+   "lane": "cast",
+   "kind": "rigged vsplat",
+   "path": "library/cast/formation-belly.vsplat",
+   "detail": "441 bones, 355 facial \u2014 rig verified in the harness Dec 18 2026, zero load errors",
+   "rig": "FULL \u2014 same driver as Lotty (jaw+lip pair, corners, lip parting, brows measured)"
+  },
+  {
+   "id": "cast/bradley",
+   "lane": "cast",
+   "kind": "rigged vsplat",
+   "path": "library/cast/formation-bradley.vsplat",
+   "detail": "441 bones, 355 facial \u2014 rig verified in the harness Dec 18 2026, zero load errors",
+   "rig": "FULL \u2014 same driver as Lotty (jaw+lip pair, corners, lip parting, brows measured)"
+  },
+  {
+   "id": "cast/bank-teller",
+   "lane": "cast",
+   "kind": "rigged vsplat",
+   "path": "library/cast/formation-bank-teller.vsplat",
+   "detail": "441 bones, 355 facial \u2014 rig verified in the harness Dec 18 2026, zero load errors",
+   "rig": "FULL \u2014 same driver as Lotty (jaw+lip pair, corners, lip parting, brows measured)"
+  },
+  {
+   "id": "cast/sevan",
+   "lane": "cast",
+   "kind": "rigged vsplat",
+   "path": "library/cast/formation-sevan.vsplat",
+   "detail": "441 bones, 355 facial \u2014 rig verified in the harness Dec 18 2026, zero load errors",
+   "rig": "FULL \u2014 same driver as Lotty (jaw+lip pair, corners, lip parting, brows measured)"
+  },
+  {
+   "id": "pack-arkit/renderpeople-nathan",
+   "lane": "pack-arkit",
+   "kind": "ARKit-rigged character (FBX)",
+   "path": "library/pack-arkit/renderpeople_nathan.fbx",
+   "detail": "photoreal scanned man, 61 bones + 52 ARKit shapes, 3.5 MB + texture",
+   "rig": "52 ARKit blendshapes (morph) + 61-bone body \u2014 contract maps: jawOpen direct, mouthWide<-mouthSmile avg, browRaise<-browOuterUp avg, blink<-eyeBlink max"
+  },
+  {
+   "id": "pack-arkit/renderpeople-sophia",
+   "lane": "pack-arkit",
+   "kind": "ARKit-rigged character (FBX)",
+   "path": "library/pack-arkit/renderpeople_sophia.fbx",
+   "detail": "photoreal scanned woman, 61 bones + 52 ARKit shapes, 3.4 MB + texture",
+   "rig": "52 ARKit blendshapes (morph) + 61-bone body \u2014 contract maps: jawOpen direct, mouthWide<-mouthSmile avg, browRaise<-browOuterUp avg, blink<-eyeBlink max"
+  },
+  {
+   "id": "pack-arkit/attractor-mechanic",
+   "lane": "pack-arkit",
+   "kind": "ARKit-rigged character (FBX)",
+   "path": "library/pack-arkit/attractor_mechanic_tpose.fbx",
+   "detail": "stylized woman, 28.6k verts, 61 bones + 52 ARKit shapes, 21.7 MB + 4K texture",
+   "rig": "52 ARKit blendshapes (morph) + 61-bone body \u2014 contract maps: jawOpen direct, mouthWide<-mouthSmile avg, browRaise<-browOuterUp avg, blink<-eyeBlink max"
+  },
+  {
+   "id": "pack-arkit/humanoid-rig",
+   "lane": "pack-arkit",
+   "kind": "ARKit-rigged character (FBX)",
+   "path": "library/pack-arkit/humanoid_rig.fbx",
+   "detail": "CC0 procedural expressive humanoid, 52 ARKit shapes verified in-file, 1.1 MB",
+   "rig": "52 ARKit blendshapes (morph) + 61-bone body \u2014 contract maps: jawOpen direct, mouthWide<-mouthSmile avg, browRaise<-browOuterUp avg, blink<-eyeBlink max"
+  },
+  {
+   "id": "pack-arkit-glb/sophia",
+   "lane": "pack-arkit-glb",
+   "kind": "ARKit-rigged character (GLB)",
+   "path": "library/pack-arkit-glb/sophia.glb",
+   "detail": "converted GLB \u00b7 61 bones \u00b7 52 ARKit morphs \u00b7 10.5 MB \u00b7 Studio-ready (standard GLTFLoader)",
+   "rig": "52 ARKit morph targets (order probed at runtime per the Studio brief)"
+  },
+  {
+   "id": "pack-arkit-glb/nathan",
+   "lane": "pack-arkit-glb",
+   "kind": "ARKit-rigged character (GLB)",
+   "path": "library/pack-arkit-glb/nathan.glb",
+   "detail": "converted GLB \u00b7 61 bones \u00b7 52 ARKit morphs \u00b7 13.4 MB \u00b7 Studio-ready (standard GLTFLoader)",
+   "rig": "52 ARKit morph targets (order probed at runtime per the Studio brief)"
+  }
+ ]
+}

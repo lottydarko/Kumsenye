@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — Face Rig (camera jaw capture)</title>
+<style>
+  body{margin:0;background:#101014;color:#eee;font-family:system-ui;padding:12px}
+  video{width:480px;height:360px;background:#000;transform:scaleX(-1)}
+  canvas{width:480px;height:360px;background:#0a0a12}
+  button{background:#222;color:#eee;border:1px solid #555;padding:6px 12px;cursor:pointer;margin-right:6px}
+  #jaw{font-size:28px;color:#f66}
+  small{color:#aaa;line-height:1.5;display:block;max-width:980px}
+</style></head>
+<body>
+<strong>KUMSENYE FACE RIG</strong> — the camera watches your face and rigs the jaw.<br><br>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="stage" width="640" height="480"></canvas>
+<div>jawOpen: <span id="jaw">0.00</span> &nbsp; mouthWide: <span id="wide">0.00</span></div>
+<br>
+<button id="start">Start camera</button>
+<button id="rec">● Record rig</button>
+<button id="dl" disabled>Download rig JSON</button>
+<small>
+  HOW: MediaPipe Face Landmarker runs in this page (model loads from Google's CDN — needs internet
+  the first time). Its blendshapes jawOpen / mouthSmileLeft+Right become the exact same rig format
+  the talk rigger writes: per-frame { jawOpen, mouthWide } at 24fps. The head on the right is the
+  engine's test head driven live by your face. Record, download the JSON, and any scene can replay
+  your performance on any character — same contract as the audio talk rig, driven by camera instead.
+</small>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js","@mediapipe/tasks-vision":"../vendor/vision_bundle.mjs"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+// --- test head (same as scenes/test-scene.html) ---
+const cv = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
+renderer.setSize(640, 480);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a0a12);
+const camera = new THREE.PerspectiveCamera(40, 640 / 480, 0.1, 100); camera.position.set(0, 0.2, 6);
+const key = new THREE.DirectionalLight(0xfff2e0, 2.2); key.position.set(2, 3, 4); scene.add(key);
+const rim = new THREE.DirectionalLight(0xff2233, 1.4); rim.position.set(-3, 1, -2); scene.add(rim);
+scene.add(new THREE.AmbientLight(0x334455, 1.2));
+const skin = new THREE.MeshStandardMaterial({ color: 0x8a5a3b, roughness: 0.7 });
+const head = new THREE.Group();
+const skull = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), skin); skull.scale.set(0.85, 1, 0.9); head.add(skull);
+const jaw = new THREE.Group(); jaw.position.set(0, -0.25, 0.15);
+const jawMesh = new THREE.Mesh(new THREE.SphereGeometry(0.62, 24, 16), skin); jawMesh.position.set(0, -0.35, -0.1); jawMesh.scale.set(0.9, 0.7, 0.9); jaw.add(jawMesh);
+const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.05), new THREE.MeshStandardMaterial({ color: 0x30161c })); mouth.position.set(0, -0.18, 0.48); jaw.add(mouth);
+head.add(jaw);
+for (const s of [-1, 1]) { const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 12), new THREE.MeshStandardMaterial({ color: 0x14100e })); eye.position.set(0.32 * s, 0.18, 0.78); head.add(eye); }
+scene.add(head);
+// --- face tracking ---
+let landmarker = null, live = { jawOpen: 0, mouthWide: 0 };
+let recording = false, recFrames = [], recStart = 0;
+const jawEl = document.getElementById('jaw'), wideEl = document.getElementById('wide');
+document.getElementById('start').onclick = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+  const video = document.getElementById('cam'); video.srcObject = stream;
+  const vision = await FilesetResolver.forVisionTasks('../vendor/wasm');
+  landmarker = await FaceLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: '../vendor/face_landmarker.task', delegate: 'GPU' },
+    outputFaceBlendshapes: true, runningMode: 'VIDEO', numFaces: 1
+  });
+  const tick = () => {
+    if (landmarker && video.readyState >= 2) {
+      const r = landmarker.detectForVideo(video, performance.now());
+      const cats = r && r.faceBlendshapes && r.faceBlendshapes[0] ? r.faceBlendshapes[0].categories : null;
+      if (cats) {
+        const get = n => { const c = cats.find(c => c.categoryName === n); return c ? c.score : 0; };
+        live.jawOpen = Math.min(1, get('jawOpen') * 1.25);
+        live.mouthWide = Math.min(1, (get('mouthSmileLeft') + get('mouthSmileRight')) / 2 * 1.4);
+        jawEl.textContent = live.jawOpen.toFixed(2); wideEl.textContent = live.mouthWide.toFixed(2);
+        if (recording) {
+          const idx = Math.floor((performance.now() - recStart) / 1000 * 24);
+          while (recFrames.length <= idx) recFrames.push({ jawOpen: +live.jawOpen.toFixed(3), mouthWide: +live.mouthWide.toFixed(3) });
+          recFrames[idx] = { jawOpen: +live.jawOpen.toFixed(3), mouthWide: +live.mouthWide.toFixed(3) };
+        }
+      }
+    }
+    jaw.rotation.x = live.jawOpen * 0.55;
+    mouth.scale.x = 1 + live.mouthWide * 0.9;
+    mouth.scale.y = 1 + live.jawOpen * 2.2;
+    renderer.render(scene, camera);
+    requestAnimationFrame(tick);
+  };
+  tick();
+};
+document.getElementById('rec').onclick = e => {
+  recording = !recording;
+  if (recording) { recFrames = []; recStart = performance.now(); e.target.textContent = '■ Stop'; document.getElementById('dl').disabled = true; }
+  else { e.target.textContent = '● Record rig'; document.getElementById('dl').disabled = recFrames.length === 0; }
+};
+document.getElementById('dl').onclick = () => {
+  const rig = { source: 'face-rig camera capture', fps: 24, frames: recFrames };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(rig)], { type: 'application/json' }));
+  a.download = 'face-rig.json'; a.click(); URL.revokeObjectURL(a.href);
+};
+renderer.render(scene, camera);
+</script>
+</body></html>

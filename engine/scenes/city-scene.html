@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+// CITY SCENE — reads a city.json built in the City Builder and renders it
+// deterministically: same city file, same frame, same image, every run.
+// 1 unit = 1 metre. Buildings from the height grid (level = 3 m), facades use
+// the measured 2048 PBR sets when a texture pack is supplied (v1: flat night
+// materials + lit-window emissive by height). Placed objects at real size.
+const params = new URLSearchParams(location.search);
+const city = await (await fetch(params.get('city') || '../cities/starter-city.json')).json();
+const N = city.gridSize, CELL_M = city.cellMeters || 12, LEVEL_M = 3;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x07070d);
+scene.fog = new THREE.Fog(0x07070d, 120, 420);
+const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.1, 1000);
+scene.add(new THREE.AmbientLight(0x2a3040, 1.6));
+const moon = new THREE.DirectionalLight(0xbfd0ff, 1.1); moon.position.set(-60, 90, -40); scene.add(moon);
+const warm = new THREE.PointLight(0xff9a3c, 900, 160); warm.position.set(N * CELL_M / 2, 14, N * CELL_M / 2); scene.add(warm);
+
+// ground: streets everywhere, dark asphalt
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(N * CELL_M, N * CELL_M), new THREE.MeshStandardMaterial({ color: 0x17171b, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.position.set(N * CELL_M / 2, 0, N * CELL_M / 2); scene.add(ground);
+
+// buildings
+const boxGeo = new THREE.BoxGeometry(CELL_M * 0.92, 1, CELL_M * 0.92);
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+  const lvl = city.heights[y * N + x]; if (!lvl) continue;
+  const h = lvl * LEVEL_M;
+  const shade = 0.10 + (lvl / city.maxHeight) * 0.16;
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(shade, shade, shade * 1.25), roughness: 0.85, emissive: 0xffb45e, emissiveIntensity: 0.05 + (lvl % 3) * 0.02 });
+  const m = new THREE.Mesh(boxGeo, mat);
+  m.scale.y = h; m.position.set(x * CELL_M + CELL_M / 2, h / 2, y * CELL_M + CELL_M / 2);
+  scene.add(m);
+}
+// placed objects at real footprints (starter pack layer)
+const DEFS = { lowrider: [4.6, 1.35, 1.9, 0x7a1016], bus: [12, 3.0, 2.6, 0x2a5d8a], train: [19.5, 3.7, 2.9, 0x8a8f99], rail: [384, 0.3, 3.2, 0x3d3d46], streetlight: [0.5, 6.7, 0.5, 0xd8c25a], cone: [0.4, 0.75, 0.4, 0xe07b2a], barrier: [2.0, 1.0, 0.5, 0xc9c9c9], person: [0.5, 1.9, 0.5, 0xf5d76e], empire: [18.4, 14.2, 0.6, 0xd4af37] };
+for (const o of city.objects || []) {
+  const d = DEFS[o.type]; if (!d) continue;
+  const [len, hgt, wid, col] = d;
+  const g = new THREE.BoxGeometry(o.rot ? wid : len, hgt, o.rot ? len : wid);
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: col, roughness: 0.6, emissive: o.type === 'empire' ? 0xd4af37 : 0x000000, emissiveIntensity: o.type === 'empire' ? 0.35 : 0 }));
+  m.position.set(o.x, o.type === 'empire' ? 32 : hgt / 2, o.y);
+  scene.add(m);
+  if (o.type === 'streetlight') { const p = new THREE.PointLight(0xffc37a, 60, 26); p.position.set(o.x, 6.4, o.y); scene.add(p); }
+}
+window.__scene = {
+  ready: true,
+  setFrame(n, rig, fps = 24) {
+    const t = n / fps;
+    const R = N * CELL_M * 0.52, cx = N * CELL_M / 2, cz = N * CELL_M / 2;
+    const a = 0.6 + t * 0.05;
+    camera.position.set(cx + Math.sin(a) * R, 55 + Math.sin(t * 0.2) * 8, cz + Math.cos(a) * R);
+    camera.lookAt(cx, 6, cz);
+    renderer.render(scene, camera);
+  }
+};
+window.__scene.setFrame(0, null);
+</script>
+</body></html>

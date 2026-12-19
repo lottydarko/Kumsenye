@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — Heads Library</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#101014;color:#eee;font-family:system-ui;padding:14px}
+  h1{font-size:15px;letter-spacing:3px;margin:0 0 4px}
+  .sub{color:#998;font-size:12px;margin-bottom:12px}
+  .row{display:flex;gap:16px;align-items:flex-start}
+  #shelf{width:238px;max-height:600px;overflow-y:auto;padding-right:6px;flex:none}
+  #shelf::-webkit-scrollbar{width:8px}
+  #shelf::-webkit-scrollbar-thumb{background:#3a2c22;border-radius:4px}
+  .card{background:#181410;border:1px solid #2c241c;border-radius:10px;padding:9px;margin-bottom:9px;cursor:pointer}
+  .card:hover{border-color:#6b543a}
+  .card.sel{border-color:#e8b34b;background:#1f1a12}
+  .card .nm{font-size:13px;font-weight:600}
+  .card .tag{font-size:11px;color:#c9a86a}
+  .card .meta{font-size:11px;color:#998;margin-top:2px;line-height:1.5}
+  .pill{display:inline-block;font-size:10px;padding:1px 7px;border-radius:8px;border:1px solid #555;color:#bbb;margin-top:4px}
+  .pill.rig{border-color:#7bc47f;color:#a5d6a7}
+  canvas{background:#0a0a12;border:2px solid #333;border-radius:6px}
+  .ctl{display:flex;flex-direction:column;gap:2px;min-width:190px;margin-bottom:8px}
+  .ctl label{font-size:12px;color:#bbb;display:flex;justify-content:space-between}
+  button{background:#222;color:#eee;border:1px solid #555;padding:6px 12px;cursor:pointer;margin:4px 4px 4px 0;border-radius:6px}
+  small{color:#aaa;line-height:1.55;display:block;max-width:440px}
+  #hud{font-size:13px;color:#ffd9a0;min-height:20px;margin-bottom:6px}
+</style></head>
+<body>
+<h1>HEADS LIBRARY</h1>
+<div class="sub">premade heads only · scroll the shelf · click a head to load it on the stage · the four sliders are the engine contract</div>
+<div class="row">
+  <div>
+    <button id="importBtn" style="width:238px;margin:0 0 10px;padding:9px">＋ Import a head (.glb / .fbx)</button>
+    <input type="file" id="importFile" accept=".glb,.fbx" style="display:none">
+    <div id="shelf"></div>
+  </div>
+  <div>
+    <canvas id="stage" width="560" height="520"></canvas>
+    <div id="hud">pick a head from the shelf…</div>
+    <div class="ctl"><label>Jaw open <span id="v-jaw">0.00</span></label><input type="range" id="s-jaw" min="0" max="1" step="0.01" value="0"></div>
+    <div class="ctl"><label>Mouth wide <span id="v-wide">0.00</span></label><input type="range" id="s-wide" min="0" max="1" step="0.01" value="0"></div>
+    <div class="ctl"><label>Brow raise <span id="v-brow">0.00</span></label><input type="range" id="s-brow" min="0" max="1" step="0.01" value="0"></div>
+    <div class="ctl"><label>Blink <span id="v-blink">0.00</span></label><input type="range" id="s-blink" min="0" max="1" step="0.01" value="0"></div>
+    <button id="talk">▶ Test performance</button>
+    <button id="reset">Reset pose</button>
+    <small id="note">Every head gets the same transplant: landmarks measured from its own mesh + texture, vertex-weight morphs for jaw / corners / brows / lids, driven by the { jawOpen, mouthWide, browRaise, blink } contract — the same file the face rigger records.</small>
+  </div>
+</div>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js","three/addons/":"../vendor/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+
+const HEADS = [
+  { id: 'lotty-hero', name: 'Lotty — Hero', tag: 'Hunyuan3D · his headshot', file: '../library/heads/lotty-hero.glb', meta: '24,480 verts · textured bust · 4.4 MB', rig: 'morph rig v1' },
+  { id: 'lotty-hero-deluxe', name: 'Lotty — Hero Deluxe', tag: 'Hunyuan3D + fitted hair', file: '../library/heads/lotty-hero-deluxe.glb', meta: '1.51M verts · head + hair shell · 57 MB — heavy', rig: 'morph rig v1' },
+  { id: 'lotty-trellis', name: 'Lotty — Trellis statue', tag: 'TRELLIS · full statue', file: '../library/heads/lotty-trellis.glb', meta: '72,016 verts · 3.9 MB · full-body statue (headphones) — framing is full-body for now; head close-up framing lands with the head-crop pass', rig: 'morph rig v1' },
+  { id: 'pack-nathan', name: 'Pack — Nathan', tag: 'ARKit pack · photoreal scan', file: '../library/pack-arkit/renderpeople_nathan.fbx', meta: 'FBX · 61 bones · 52 ARKit blendshapes (jawOpen native)', rig: 'ARKit 52', arkit: true },
+  { id: 'pack-sophia', name: 'Pack — Sophia', tag: 'ARKit pack · photoreal scan', file: '../library/pack-arkit/renderpeople_sophia.fbx', meta: 'FBX · 61 bones · 52 ARKit blendshapes (jawOpen native)', rig: 'ARKit 52', arkit: true },
+  { id: 'pack-mechanic', name: 'Pack — Attractor Mechanic', tag: 'ARKit pack · stylized', file: '../library/pack-arkit/attractor_mechanic_tpose.fbx', meta: 'FBX · 61 bones · 52 ARKit blendshapes · 4K texture', rig: 'ARKit 52', arkit: true },
+  { id: 'pack-humanoid', name: 'Pack — Humanoid (CC0)', tag: 'ARKit pack · procedural CC0', file: '../library/pack-arkit/humanoid_rig.fbx', meta: 'FBX · 52 ARKit blendshapes verified in-file', rig: 'ARKit 52', arkit: true },
+  { id: 'cast-young-woman', name: 'Cast — Young Woman', tag: 'portrait ready · Hunyuan queue', file: null, meta: 'portrait generated · GLB lands after the Hunyuan run', rig: 'queued' },
+  { id: 'cast-elder', name: 'Cast — Elder, grey beard', tag: 'portrait ready · Hunyuan queue', file: null, meta: 'portrait generated · GLB lands after the Hunyuan run', rig: 'queued' },
+  { id: 'cast-young-man', name: 'Cast — Young Man, curls', tag: 'portrait ready · Hunyuan queue', file: null, meta: 'portrait generated · GLB lands after the Hunyuan run', rig: 'queued' },
+  { id: 'cast-woman-bob', name: 'Cast — Woman, bob cut', tag: 'portrait ready · Hunyuan queue', file: null, meta: 'portrait generated · GLB lands after the Hunyuan run', rig: 'queued' },
+];
+const shelf = document.getElementById('shelf');
+const hud = document.getElementById('hud');
+let current = null;
+for (const h of HEADS) {
+  const d = document.createElement('div');
+  d.className = 'card'; d.dataset.id = h.id;
+  d.innerHTML = `<div class="nm">${h.name}</div><div class="tag">${h.tag}</div><div class="meta">${h.meta}</div><span class="pill ${h.rig.includes('v1') ? 'rig' : ''}">${h.rig}</span>`;
+  d.onclick = () => select(h, d);
+  shelf.appendChild(d);
+}
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('stage'), antialias: true });
+renderer.setSize(560, 520);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a0a12);
+const camera = new THREE.PerspectiveCamera(38, 560 / 520, 0.01, 100);
+const key = new THREE.DirectionalLight(0xfff2e0, 2.6); key.position.set(1.5, 2, 3); scene.add(key);
+const rim = new THREE.DirectionalLight(0xff3344, 1.0); rim.position.set(-2.5, 1, -1.5); scene.add(rim);
+scene.add(new THREE.AmbientLight(0x445566, 1.5));
+const loader = new GLTFLoader();
+const fbxLoader = new FBXLoader();
+let holder = null, rigState = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 }, talkT = -1;
+
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+async function buildRig(mesh) {
+  const { mergeVertices } = await import('three/addons/utils/BufferGeometryUtils.js');
+  const merged = mergeVertices(mesh.geometry, 1e-4);
+  merged.computeVertexNormals();
+  mesh.geometry.dispose(); mesh.geometry = merged;
+  const pos = mesh.geometry.attributes.position, N = pos.count;
+  const v = new THREE.Vector3();
+  let mn = new THREE.Vector3(1e9, 1e9, 1e9), mx = new THREE.Vector3(-1e9, -1e9, -1e9);
+  for (let i = 0; i < N; i++) { v.fromBufferAttribute(pos, i); mn.min(v); mx.max(v); }
+  const H = mx.y - mn.y, spanX = mx.x - mn.x, spanZ = mx.z - mn.z;
+  const faceAxis = spanX < spanZ ? 'x' : 'z';
+  const probe = (ds) => { let best = -1e9; for (let i = 0; i < N; i++) { v.fromBufferAttribute(pos, i); const yn = (v.y - mn.y) / H; if (yn < 0.55 || yn > 0.75) continue; const lat = faceAxis === 'z' ? v.x : v.z, cLat = faceAxis === 'z' ? (mn.x + mx.x) / 2 : (mn.z + mx.z) / 2; if (Math.abs(lat - cLat) > 0.16 * (faceAxis === 'z' ? spanX : spanZ)) continue; const fwd = (faceAxis === 'z' ? v.z : v.x) * ds; if (fwd > best) best = fwd; } return best; };
+  const fwdSign = probe(1) >= probe(-1) ? 1 : -1;
+  // mouth line from the texture's lip band when a texture exists, else fraction
+  let mouthFrac = 0.647;
+  try {
+    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const img = mat && mat.map && mat.map.image;
+    const uv = mesh.geometry.attributes.uv;
+    if (img && uv) {
+      const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+      const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0);
+      const col = [];
+      for (let r = 0; r < 48; r++) { const d = cx.getImageData(Math.floor(img.width / 2), Math.floor((r / 48) * img.height), 1, 1).data; col.push(d[0] - (d[1] + d[2]) / 2); }
+      let bi = 0; for (let r = 8; r < 44; r++) if (col[r] > col[bi]) bi = r;
+      // uv.v of front-centre verts -> geometry fraction of the lip band
+      let vSum = 0, n = 0;
+      for (let i = 0; i < N; i++) { v.fromBufferAttribute(pos, i); const fwd = (faceAxis === 'z' ? v.z : v.x) * fwdSign; const lat = faceAxis === 'z' ? v.x : v.z; if (Math.abs(lat) < 0.1 && Math.abs(uv.getY(i) - (1 - bi / 48)) < 0.02 && fwd > 0) { vSum += (v.y - mn.y) / H; n++; } }
+      if (n > 5) mouthFrac = vSum / n;
+    }
+  } catch (e) { /* fraction fallback */ }
+  const mouthY = mn.y + H * mouthFrac, eyeY = mouthY + H * 0.045, browY = mouthY + H * 0.085;
+  const jawPivotY = mouthY + H * 0.038;
+  const ctrLat = faceAxis === 'z' ? (mn.x + mx.x) / 2 : (mn.z + mx.z) / 2;
+  const ctrFwd = faceAxis === 'z' ? (mn.z + mx.z) / 2 : (mn.x + mx.x) / 2;
+  const base = new Float32Array(pos.array);
+  const wJaw = new Float32Array(N), wWL = new Float32Array(N), wWR = new Float32Array(N), wBrow = new Float32Array(N), wLid = new Float32Array(N);
+  const latSpan = faceAxis === 'z' ? spanX : spanZ;
+  for (let i = 0; i < N; i++) {
+    v.fromBufferAttribute(pos, i);
+    const lat = faceAxis === 'z' ? v.x : v.z;
+    const fwd = (faceAxis === 'z' ? v.z : v.x) * fwdSign;
+    const frontness = smooth(ctrFwd + H * 0.02, ctrFwd + H * 0.14, fwd);
+    wJaw[i] = smooth(-H * 0.045, H * 0.01, mouthY - v.y) * (0.30 + 0.70 * frontness);
+    const cLat = latSpan * 0.085;
+    const dL = Math.hypot(v.y - mouthY, lat - (ctrLat - cLat)), dR = Math.hypot(v.y - mouthY, lat - (ctrLat + cLat));
+    wWL[i] = Math.exp(-(dL * dL) / (2 * Math.pow(H * 0.035, 2))) * frontness;
+    wWR[i] = Math.exp(-(dR * dR) / (2 * Math.pow(H * 0.035, 2))) * frontness;
+    wBrow[i] = smooth(browY - H * 0.03, browY + H * 0.005, v.y) * smooth(browY + H * 0.075, browY + H * 0.03, v.y) * frontness;
+    const eyeLat = latSpan * 0.155;
+    const dE = Math.min(Math.hypot(v.y - eyeY, lat - (ctrLat - eyeLat)), Math.hypot(v.y - eyeY, lat - (ctrLat + eyeLat)));
+    wLid[i] = Math.exp(-(dE * dE) / (2 * Math.pow(H * 0.028, 2))) * frontness;
+  }
+  return { mesh, pos, N, base, wJaw, wWL, wWR, wBrow, wLid, H, faceAxis, fwdSign, jawPivotY, ctrFwd, mouthY,
+    apply(r) {
+      const jawAng = r.jawOpen * 0.22;
+      for (let i = 0; i < N; i++) {
+        let x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2];
+        if (wJaw[i] > 0.001 && jawAng > 0) {
+          const a = jawAng * wJaw[i], ca = Math.cos(a), sa = Math.sin(a), dy = y - jawPivotY;
+          if (faceAxis === 'z') { const f = (z - ctrFwd) * fwdSign; y = jawPivotY + dy * ca + f * sa; z = ctrFwd + (f * ca - dy * sa) * fwdSign; }
+          else { const f = (x - ctrFwd) * fwdSign; y = jawPivotY + dy * ca + f * sa; x = ctrFwd + (f * ca - dy * sa) * fwdSign; }
+        }
+        const out = (wWR[i] - wWL[i]) * r.mouthWide * H * 0.02;
+        if (faceAxis === 'z') x += out; else z += out;
+        y += (wWL[i] + wWR[i]) * r.mouthWide * H * 0.006 + wBrow[i] * r.browRaise * H * 0.012 - wLid[i] * r.blink * H * 0.010;
+        pos.setXYZ(i, x, y, z);
+      }
+      pos.needsUpdate = true;
+    },
+    frame(cam) {
+      const c = new THREE.Vector3(ctrLat, mouthY + H * 0.10, ctrFwd);
+      if (faceAxis === 'z') { c.x = (mn.x + mx.x) / 2; c.z = (mn.z + mx.z) / 2; cam.position.set(c.x, c.y + H * 0.02, c.z + fwdSign * H * 0.80); }
+      else { c.x = (mn.x + mx.x) / 2; c.z = (mn.z + mx.z) / 2; cam.position.set(c.x + fwdSign * H * 0.80, c.y + H * 0.02, c.z); }
+      cam.lookAt((mn.x + mx.x) / 2, mouthY + H * 0.10, (mn.z + mx.z) / 2);
+    } };
+}
+
+async function select(h, el) {
+  document.querySelectorAll('.card').forEach(c => c.classList.remove('sel'));
+  if (el) el.classList.add('sel');
+  if (!h.file) { hud.textContent = h.name + ' — portrait is ready; the 3D run is the open step (needs your HF token pasted once, securely).'; return; }
+  hud.textContent = 'loading ' + h.name + '…';
+  if (holder) { scene.remove(holder); holder = null; current = null; }
+  const isFbx = h.file.endsWith('.fbx');
+  const g = h.preloaded ? null : (isFbx ? await fbxLoader.loadAsync(h.file) : await loader.loadAsync(h.file));
+  const rootObj = h.preloaded || (isFbx ? g : g.scene);
+  let mesh = null;
+  rootObj.traverse(o => { if ((o.isMesh || o.isSkinnedMesh) && (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count)) mesh = o; });
+  if (h.arkit) {
+    // ARKit-native: no transplant. The 52 shapes ARE the rig — bind the four
+    // contract channels onto the model's own morph targets.
+    const dict = mesh.morphTargetDictionary || {};
+    const infl = mesh.morphTargetInfluences;
+    const pick = (...names) => names.map(n => dict[n]).filter(i => i !== undefined);
+    const map = {
+      jaw: pick('jawOpen'), wide: pick('mouthSmileLeft', 'mouthSmileRight'),
+      brow: pick('browOuterUpLeft', 'browOuterUpRight'), blink: pick('eyeBlinkLeft', 'eyeBlinkRight'),
+    };
+    current = { arkit: true, N: mesh.geometry.attributes.position.count, mouthY: 0,
+      apply(r) {
+        for (const i of map.jaw) infl[i] = r.jawOpen;
+        for (const i of map.wide) infl[i] = r.mouthWide;
+        for (const i of map.brow) infl[i] = r.browRaise;
+        for (const i of map.blink) infl[i] = r.blink;
+      },
+      frame(cam) {
+        // FBX from this pack is centimetre-scale and Z-up: normalize the whole
+        // group to ~1.9 m, stand it upright, then frame the head.
+        const box = new THREE.Box3().setFromObject(rootObj);
+        const sz0 = box.getSize(new THREE.Vector3());
+        const tall = Math.max(sz0.y, sz0.z);
+        const k = 1.9 / tall;
+        rootObj.scale.setScalar(k);
+        if (sz0.z > sz0.y) rootObj.rotation.x = -Math.PI / 2;
+        rootObj.updateMatrixWorld(true);
+        const b2 = new THREE.Box3().setFromObject(rootObj);
+        const c2 = b2.getCenter(new THREE.Vector3()), s2 = b2.getSize(new THREE.Vector3());
+        rootObj.position.y -= b2.min.y;
+        cam.position.set(c2.x, b2.max.y - s2.y * 0.09, c2.z + s2.y * 0.42);
+        cam.lookAt(c2.x, b2.max.y - s2.y * 0.11, c2.z);
+      } };
+    holder = rootObj; scene.add(holder);
+    current.frame(camera);
+    hud.textContent = h.name + ' on stage · ARKit-native rig (52 shapes) · drag the sliders';
+    return;
+  }
+  current = await buildRig(mesh);
+  holder = rootObj; scene.add(holder);
+  current.frame(camera);
+  hud.textContent = h.name + ' on stage · landmarks measured from its own mesh · drag the sliders';
+}
+const bind = (id, k) => { const el = document.getElementById('s-' + id), lab = document.getElementById('v-' + id); el.oninput = () => { rigState[k] = +el.value; lab.textContent = (+el.value).toFixed(2); }; };
+bind('jaw', 'jawOpen'); bind('wide', 'mouthWide'); bind('brow', 'browRaise'); bind('blink', 'blink');
+document.getElementById('reset').onclick = () => { rigState = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 }; for (const id of ['jaw', 'wide', 'brow', 'blink']) { document.getElementById('s-' + id).value = 0; document.getElementById('v-' + id).textContent = '0.00'; } };
+document.getElementById('talk').onclick = () => { talkT = 0; };
+(function loop() {
+  requestAnimationFrame(loop);
+  if (talkT >= 0 && current) {
+    talkT += 1 / 60;
+    rigState.jawOpen = Math.max(0, Math.sin(talkT * 7) * 0.7 + Math.sin(talkT * 13.3) * 0.3) * 0.8;
+    rigState.mouthWide = Math.max(0, Math.sin(talkT * 3.1)) * 0.6;
+    rigState.browRaise = Math.max(0, Math.sin(talkT * 1.7)) * 0.7;
+    rigState.blink = (talkT % 2.8) < 0.09 ? 1 : 0;
+    if (talkT > 4) { talkT = -1; rigState = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 }; }
+  }
+  if (current) current.apply(rigState);
+  renderer.render(scene, camera);
+})();
+const importBtn = document.getElementById('importBtn'), importFile = document.getElementById('importFile');
+importBtn.onclick = () => importFile.click();
+importFile.onchange = async () => {
+  const f = importFile.files[0];
+  if (!f) return;
+  hud.textContent = 'importing ' + f.name + '…';
+  try {
+    const url = URL.createObjectURL(f);
+    const isFbx = f.name.toLowerCase().endsWith('.fbx');
+    const g = isFbx ? await fbxLoader.loadAsync(url) : await loader.loadAsync(url);
+    const rootObj = isFbx ? g : g.scene;
+    let mesh = null, skinned = null, boneCount = 0;
+    rootObj.traverse(o => {
+      if (o.isSkinnedMesh) { skinned = o; if (o.skeleton) boneCount = Math.max(boneCount, o.skeleton.bones.length); }
+      if ((o.isMesh || o.isSkinnedMesh) && (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count)) mesh = o;
+    });
+    if (!mesh) { hud.textContent = 'import failed: no mesh inside ' + f.name; return; }
+    const morphs = mesh.morphTargetDictionary ? Object.keys(mesh.morphTargetDictionary) : [];
+    const arkit = morphs.filter(n => ['jawOpen','eyeBlinkLeft','eyeBlinkRight','mouthSmileLeft','mouthSmileRight','browOuterUpLeft','browOuterUpRight'].includes(n));
+    const verts = mesh.geometry.attributes.position.count;
+    let kind;
+    if (arkit.length >= 4) kind = 'ARKit rig — talks natively';
+    else if (boneCount > 0) kind = 'bone rig (' + boneCount + ' bones)';
+    else if (morphs.length > 0) kind = morphs.length + ' morph shapes';
+    else kind = 'statue — morph transplant applies';
+    const h = { id: 'import-' + Date.now(), name: f.name.replace(/\.(glb|fbx)$/i, ''), tag: 'imported by you', file: url, meta: verts.toLocaleString() + ' verts · ' + kind, rig: arkit.length >= 4 ? 'ARKit' : 'imported', arkit: arkit.length >= 4, preloaded: rootObj };
+    HEADS.unshift(h);
+    const d = document.createElement('div');
+    d.className = 'card'; d.dataset.id = h.id;
+    d.innerHTML = `<div class="nm">${h.name}</div><div class="tag">${h.tag}</div><div class="meta">${h.meta}</div><span class="pill rig">${h.rig}</span>`;
+    d.onclick = () => select(h, d);
+    shelf.prepend(d);
+    select(h, d);
+    hud.textContent = 'imported: ' + h.name + ' · ' + kind + ' · on the shelf (this session — permanent shelving is a save step)';
+  } catch (e) { hud.textContent = 'import failed: ' + String(e).slice(0, 140); }
+  importFile.value = '';
+};
+window.__heads = { list: HEADS, select: (id) => { const h = HEADS.find(x => x.id === id); if (h) select(h, document.querySelector(`.card[data-id="${id}"]`)); }, current: () => current };
+</script>
+</body></html>

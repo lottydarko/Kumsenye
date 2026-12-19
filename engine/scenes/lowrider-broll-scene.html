@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js","three/examples/jsm/":"../vendor/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { LowriderBrollSimulation } from '../imports/lowrider-broll/full-bundle.mjs';
+
+// LOWRIDER B-ROLL (Scene 28) running inside the Kumsenye engine.
+// The sim is imported UNCHANGED from raindropgraphics @ 549bb45 (the build
+// with the see-through fix). Buildings wear the real measured facade PBR
+// sets; the sky is the real kloofendal storm dome — both fed through the
+// sim's own asset sync, exactly like the Studio loader does.
+const A = '../imports/lowrider-broll/assets/';
+const FACADES = [
+  'facade-dark-sleek-skyscraper-024a', 'facade-night-glass-009',
+  'facade-night-litwindows-017', 'facade-night-skyscraper-013',
+];
+const MAPS = ['diffuse', 'emissive', 'normal', 'roughness', 'metalness', 'ao'];
+const loader = new THREE.TextureLoader();
+async function loadEntry(name) {
+  const tex = await loader.loadAsync(A + name);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return { key: name.replace(/\.[^.]+$/, ''), filename: name, texture: tex };
+}
+class Store { constructor() { this.skyTextures = []; this.pbrTextures = {}; this.spriteTextures = []; } }
+function songState(time, bpm = 120) {
+  const beat = (time * bpm) / 60, beatIndex = Math.floor(beat), beatFrac = beat - beatIndex;
+  const pulse = Math.pow(1 - beatFrac, 2);
+  return { time, intensity: 0.7, beatIndex, beatFrac, barIndex: Math.floor(beatIndex / 4), barFrac: (beat % 4) / 4,
+    beatPulse: pulse, downbeatPulse: beatIndex % 4 === 0 ? pulse : pulse * 0.5, rawBeatPulse: pulse, rawDownbeatPulse: pulse,
+    isSilence: false, firstLiftFactor: 0.5, climaxFactor: 0.4, peakWindowFactor: 0.4, valleyFactor: 0.2, energy: 0.7 };
+}
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.1, 2000);
+const store = new Store();
+const sky = await loader.loadAsync(A + 'sky-storm-overcast-kloofendal-skydome-4k.jpg');
+store.skyTextures.push({ key: 'sky-storm-overcast-kloofendal-skydome-4k', filename: 'sky-storm-overcast-kloofendal-skydome-4k.jpg', texture: sky });
+for (const base of FACADES) for (const m of MAPS) {
+  try { const e = await loadEntry(`${base}-${m}.jpg`); store.pbrTextures[e.key] = e; } catch {}
+}
+const sim = new LowriderBrollSimulation();
+sim.init(scene, camera, renderer, store, true);
+window.__scene = {
+  ready: true,
+  setFrame(n, rig, fps = 24) {
+    sim.update(songState(n / fps), 1 / fps, store, 'sequence');
+    renderer.render(scene, camera);
+  }
+};
+window.__scene.setFrame(0, null);
+</script>
+</body></html>

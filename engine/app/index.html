@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KUMSENYE — Darko Animation Engine</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0908;color:#f3e2c7;font-family:Georgia,serif;overflow:hidden}
+  #bar{position:fixed;top:0;left:0;right:0;height:52px;display:flex;align-items:center;gap:6px;padding:0 16px;background:linear-gradient(#17100b,#0b0908);border-bottom:1px solid #3a2a1a;z-index:10}
+  #logo{font-size:19px;letter-spacing:.42em;color:#ffe9c4;margin-right:18px;white-space:nowrap}
+  #logo small{display:block;font-size:8.5px;letter-spacing:.3em;color:#a98f68;margin-top:2px}
+  .room{background:transparent;color:#c9a97e;border:1px solid transparent;padding:7px 13px;cursor:pointer;border-radius:20px;font-family:Georgia,serif;font-size:13px;letter-spacing:.14em}
+  .room:hover{color:#ffe9c4}
+  .room.on{border-color:#4a3826;color:#ffe9c4;background:#1d140d}
+  #lamp{margin-left:auto;font-size:11px;letter-spacing:.2em;color:#8a7358;white-space:nowrap}
+  #lamp b{color:#ffb347;font-weight:normal}
+  #frame{position:fixed;top:52px;left:0;right:0;bottom:0;width:100%;height:calc(100% - 52px);border:0;background:#0b0908}
+  #home{position:fixed;top:52px;left:0;right:0;bottom:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:radial-gradient(ellipse at 50% 35%,#241610 0%,#0b0908 65%)}
+  #home .sign{font-size:52px;letter-spacing:.3em;color:#ff3b30;text-shadow:0 0 18px #ff2020,0 0 55px #a3120d;font-family:Georgia,serif}
+  #home .sub{font-size:13px;letter-spacing:.34em;color:#c9a97e}
+  #home .law{font-size:12px;color:#8a7358;letter-spacing:.08em;margin-top:10px}
+</style>
+</head>
+<body>
+<div id="bar">
+  <div id="logo">KUMSENYE<small>DARKO ANIMATION ENGINE</small></div>
+  <span id="rooms"></span>
+  <div id="lamp">engine <b>● lit</b> · one library · one project format</div>
+</div>
+<iframe id="frame" title="room"></iframe>
+<div id="home">
+  <div class="sign">KUMSENYE</div>
+  <div class="sub">DARKO ANIMATION ENGINE</div>
+  <div class="law">real assets · measured scale · captured performance · frames we own</div>
+</div>
+<script>
+  const ROOMS = [
+    ['home',     'Lobby',        null],
+    ['world',    'World',        '../tools/city-builder.html'],
+    ['vehicles', 'Vehicles',     '../tools/vehicle-designer.html'],
+    ['faces',    'Faces',        '../tools/face-builder.html'],
+    ['heads',    'Heads',        '../tools/heads-library.html'],
+    ['capture',  'Capture',      '../tools/mocap-tracker.html'],
+    ['drive',    'Ghost Drive',  '../tools/ghost-drive.html'],
+    ['stage',    'Stage',        '../tools/stage.html'],
+  ];
+  const roomsEl = document.getElementById('rooms');
+  const frame = document.getElementById('frame');
+  const home = document.getElementById('home');
+  function openRoom(id) {
+    document.querySelectorAll('.room').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+    const room = ROOMS.find(r => r[0] === id);
+    try { localStorage.setItem('kumsenye-room', id); } catch (e) {}
+    if (!room[2]) { frame.style.display = 'none'; home.style.display = 'flex'; return; }
+    home.style.display = 'none'; frame.style.display = 'block';
+    if (frame.dataset.room !== id) { frame.src = room[2]; frame.dataset.room = id; }
+  }
+  for (const [id, label] of ROOMS) {
+    const b = document.createElement('button');
+    b.className = 'room'; b.dataset.id = id; b.textContent = label;
+    b.onclick = () => openRoom(id);
+    roomsEl.appendChild(b);
+  }
+  let start = 'home';
+  try { start = localStorage.getItem('kumsenye-room') || 'home'; } catch (e) {}
+  openRoom(ROOMS.some(r => r[0] === start) ? start : 'home');
+  window.__kumsenye = { rooms: ROOMS.map(r => r[0]), openRoom };
+</script>
+</body>
+</html>

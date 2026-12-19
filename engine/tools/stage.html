@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STAGE — Kumsenye</title>
+<style>
+  body{margin:0;background:#0b0908;color:#f3e2c7;font-family:Georgia,serif;padding:14px}
+  #stageWrap{position:relative;width:760px;max-width:100%}
+  canvas{display:block;border-radius:14px;border:1px solid #3a2a1a;background:#0a0d12}
+  .hud{position:absolute;pointer-events:none;text-shadow:0 1px 8px #000;font-family:Georgia,serif}
+  #hudScene{top:12px;left:16px;font-size:11px;letter-spacing:.35em;color:#e8c88f;text-transform:uppercase}
+  #hudCam{bottom:12px;left:16px;font-size:12px;letter-spacing:.2em;color:#c9a97e}
+  #hudClock{top:12px;right:16px;font-size:12px;letter-spacing:.2em;color:#a98f68}
+  .tray{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 2px;max-width:760px}
+  .chip{background:#1d140d;color:#e8c88f;border:1px solid #4a3826;border-radius:20px;padding:6px 14px;cursor:grab;font-size:12.5px;letter-spacing:.08em}
+  .chip:hover{border-color:#c9a97e;color:#ffe9c4}
+  .ghostbtn{background:transparent;color:#c9a97e;border:1px solid #4a3826;padding:5px 12px;cursor:pointer;margin:6px 6px 0 0;border-radius:20px;font-size:12px;letter-spacing:.12em;font-family:Georgia,serif}
+  .ghostbtn:hover{border-color:#c9a97e;color:#ffe9c4}
+  #barWrap{width:760px;max-width:100%;height:6px;background:#1d140d;border-radius:3px;margin-top:10px}
+  #bar{height:100%;width:0%;background:#c9a97e;border-radius:3px;transition:width .1s linear}
+  small{color:#8a7358;line-height:1.7;display:block;max-width:760px;font-size:12px;margin-top:8px}
+  kbd{background:#1d140d;border:1px solid #4a3826;padding:0 5px;border-radius:6px;color:#e8c88f}
+</style>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js","three/addons/":"../vendor/jsm/"}}</script>
+</head>
+<body>
+<div id="stageWrap">
+  <canvas id="view" width="760" height="500"></canvas>
+  <div class="hud" id="hudScene">stage — untitled scene</div>
+  <div class="hud" id="hudCam">camera · orbit</div>
+  <div class="hud" id="hudClock">0.0s / 8.0s</div>
+  <div class="hud" id="hudCheck" style="bottom:12px;right:16px;font-size:12px;letter-spacing:.18em;color:#a98f68">checker · not run</div>
+</div>
+<div id="barWrap"><div id="bar"></div></div>
+<div class="tray" id="tray"></div>
+<button class="ghostbtn" id="play">play</button>
+<button class="ghostbtn" id="starter">starter city</button>
+<button class="ghostbtn" id="saveScene">save scene</button>
+<button class="ghostbtn" id="loadScene">load scene</button>
+<input type="file" id="cityFile" accept=".json" style="display:none">
+<input type="file" id="sceneFile" accept=".json" style="display:none">
+<small>
+  drag pieces from the tray onto the stage · drag a placed piece to move it · <kbd>R</kbd> rotate selected · right-click removes ·
+  <kbd>1</kbd> orbit <kbd>2</kbd> street <kbd>3</kbd> crane cameras · <kbd>space</kbd> play/pause ·
+  the stage speaks the project format: world, cast, vehicles, rigs, scenes
+</small>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createHeroCar } from '../imports/lowrider-broll/car-bundle.mjs';
+import { createLowriderSharedTextures } from '../imports/lowrider-broll/car-bundle.mjs';
+
+const cv = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0d12);
+scene.fog = new THREE.Fog(0x0a0d12, 120, 420);
+const camera = new THREE.PerspectiveCamera(46, 760 / 500, 0.1, 1200);
+scene.add(new THREE.AmbientLight(0x8899bb, 1.15));
+const moon = new THREE.DirectionalLight(0xbfd0ff, 2.2); moon.position.set(60, 90, -40); scene.add(moon);
+const fill = new THREE.DirectionalLight(0xffe0b8, 0.8); fill.position.set(-50, 30, 60); scene.add(fill);
+const warm = new THREE.PointLight(0xff9a3c, 2600, 300); warm.position.set(192, 14, 222); scene.add(warm);
+
+const CELL = 12, GRID = 32, WORLD = CELL * GRID;
+let city = null;
+const cityGroup = new THREE.Group(); scene.add(cityGroup);
+const FACADES = [0x4a5872, 0x39445c, 0x5a6a88, 0x424e66];
+function buildCity() {
+  cityGroup.clear();
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD, WORLD), new THREE.MeshStandardMaterial({ color: 0x2c3038, roughness: 0.9 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.set(WORLD / 2, 0, WORLD / 2); cityGroup.add(ground);
+  if (!city) return;
+  city.heights.forEach((h, i) => {
+    if (!h) return;
+    const x = i % GRID, z = Math.floor(i / GRID);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(CELL * 0.92, h * 3, CELL * 0.92),
+      new THREE.MeshStandardMaterial({ color: FACADES[i % 4], roughness: 0.7, emissive: 0x1a1206, emissiveIntensity: 0.4 }));
+    b.position.set(x * CELL + CELL / 2, h * 1.5, z * CELL + CELL / 2);
+    cityGroup.add(b);
+  });
+  const CITY_TO_STAGE = { lowrider: 'lowrider', person: 'person', empire: 'empire', barrier: 'road_barrier' };
+  for (const o of city.objects || []) {
+    const t = CITY_TO_STAGE[o.type]; if (!t) continue;
+    const rec = placePiece(t, o.x, o.y, o.rot || 0, true);
+    if (rec && o.type === 'empire') rec.obj.position.y = 26;
+  }
+}
+
+// ---- stage pieces: the cast of placeable things ----
+const loader = new GLTFLoader();
+const heroTex = createLowriderSharedTextures(4);
+const placed = [];
+const STAGE_PIECES = {
+  lowrider: { label: 'hero lowrider', make() { const rig = createHeroCar({ variant: 'obsidian', textures: heroTex, enableSpotLights: true, enableUnderglowLight: true, wheelStyle: 'wire-whitewall' }); rig.updateVisuals({ speedMps: 0, distanceTraveled: 0, steerAngleRad: 0, brakeAmount: 0, heave: 0, pitchRad: 0, rollRad: 0, headlightsOn: true, underglowBoost: 1 }); return rig.root; } },
+  covered_car: { label: 'covered car', glb: '../library/polyhaven/covered_car/covered_car_1k.gltf' },
+  road_barrier: { label: 'road barrier', glb: '../library/polyhaven/concrete_road_barrier/concrete_road_barrier_1k.gltf' },
+  hydrant: { label: 'fire hydrant', glb: '../library/polyhaven/fire_hydrant/fire_hydrant_1k.gltf' },
+  wheel_rim: { label: 'rusted rim', glb: '../library/polyhaven/rusted_wheel_rim_01/rusted_wheel_rim_01_1k.gltf' },
+  crate: { label: 'crate', glb: '../library/polyhaven/plastic_crate_01/plastic_crate_01_1k.gltf' },
+  person: { label: 'person · 1.90 m', make() { const g = new THREE.Group(); const m = new THREE.MeshStandardMaterial({ color: 0x8a6f4d, roughness: 0.8 }); const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.21, 1.28, 4, 10), m); body.position.y = 0.95; g.add(body); const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), m); head.position.y = 1.76; g.add(head); return g; } },
+  empire: { label: 'EMPIRE sign', make() { const g = new THREE.Group(); const c = document.createElement('canvas'); c.width = 1024; c.height = 256; const x = c.getContext('2d'); x.fillStyle = '#20060a'; x.fillRect(0, 0, 1024, 256); x.font = 'bold 150px Georgia'; x.textAlign = 'center'; x.fillStyle = '#ff2a20'; x.shadowColor = '#ff2020'; x.shadowBlur = 34; x.fillText('EMPIRE', 512, 168); const t = new THREE.CanvasTexture(c); const p = new THREE.Mesh(new THREE.PlaneGeometry(18.4, 4.6), new THREE.MeshBasicMaterial({ map: t, transparent: true })); p.position.y = 12; g.add(p); return g; } },
+};
+const tray = document.getElementById('tray');
+for (const [type, def] of Object.entries(STAGE_PIECES)) {
+  const chip = document.createElement('button');
+  chip.className = 'chip'; chip.textContent = def.label; chip.draggable = true;
+  chip.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', type));
+  tray.appendChild(chip);
+}
+function placePiece(type, x, z, rot = 0, record = true) {
+  const def = STAGE_PIECES[type]; if (!def) return null;
+  const obj = new THREE.Group(); obj.position.set(x, 0, z); obj.rotation.y = rot;
+  scene.add(obj);
+  const rec = { type, obj, x, z, rot };
+  if (def.make) obj.add(def.make());
+  else if (def.glb) loader.load(def.glb, g => obj.add(g.scene), undefined, () => { const f = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x664422 })); f.position.y = 0.5; obj.add(f); });
+  if (record) { placed.push(rec); if (typeof runChecker === 'function') setTimeout(runChecker, 300); }
+  return rec;
+}
+
+// ---- interaction: drop, drag-move, rotate, remove ----
+let selected = null, dragOff = null;
+const ray = new THREE.Raycaster(), groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitP = new THREE.Vector3();
+function castGround(e) {
+  const r = cv.getBoundingClientRect();
+  const nd = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(nd, camera);
+  return ray.ray.intersectPlane(groundPlane, hitP) ? hitP : null;
+}
+cv.addEventListener('dragover', e => e.preventDefault());
+cv.addEventListener('drop', e => {
+  e.preventDefault();
+  const type = e.dataTransfer.getData('text/plain');
+  const p = castGround(e);
+  if (type && p) { const rec = placePiece(type, Math.round(p.x), Math.round(p.z)); selected = rec; }
+});
+cv.addEventListener('pointerdown', e => {
+  if (e.button === 2) return;
+  const p = castGround(e); if (!p) return;
+  let best = null, bd = 36;
+  for (const rec of placed) { const d = (rec.obj.position.x - p.x) ** 2 + (rec.obj.position.z - p.z) ** 2; if (d < bd) { bd = d; best = rec; } }
+  selected = best;
+  if (best) dragOff = { dx: best.obj.position.x - p.x, dz: best.obj.position.z - p.z };
+});
+cv.addEventListener('pointermove', e => {
+  if (!selected || !dragOff || !e.buttons) return;
+  const p = castGround(e); if (!p) return;
+  selected.obj.position.x = Math.round(p.x + dragOff.dx); selected.obj.position.z = Math.round(p.z + dragOff.dz);
+  selected.x = selected.obj.position.x; selected.z = selected.obj.position.z;
+});
+cv.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (selected) { scene.remove(selected.obj); placed.splice(placed.indexOf(selected), 1); selected = null; }
+});
+addEventListener('keydown', e => {
+  if (e.key === 'r' || e.key === 'R') { if (selected) { selected.obj.rotation.y += Math.PI / 8; selected.rot = selected.obj.rotation.y; } }
+  if (e.key === '1') setCam('orbit'); if (e.key === '2') setCam('street'); if (e.key === '3') setCam('crane');
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+});
+
+// ---- the checker: real tests, PASS/FAIL, no claim without a run ----
+function runChecker() {
+  const tests = [];
+  const SIZES = { lowrider: [4.6, 1.9], covered_car: [4.4, 1.8], road_barrier: [2.0, 0.5], hydrant: [0.4, 0.4], wheel_rim: [0.6, 0.6], crate: [0.6, 0.6], person: [0.5, 0.5], empire: [18.4, 4.6] };
+  // 1. every placed piece is a known type with a measured size
+  let unknown = 0;
+  for (const r of placed) if (!SIZES[r.type]) unknown++;
+  tests.push({ name: 'all pieces measured', pass: placed.length > 0 && unknown === 0, detail: placed.length + ' placed, ' + unknown + ' unmeasured' });
+  // 2. nothing floats or sinks: every piece's group sits at y = 0 or at its staged height
+  let floating = 0;
+  for (const r of placed) { const y = r.obj.position.y; if (!(Math.abs(y) < 0.01 || (r.type === 'empire' && y > 10))) floating++; }
+  tests.push({ name: 'everything grounded', pass: floating === 0, detail: floating + ' floating' });
+  // 3. no two solid pieces overlap (footprint circles)
+  let overlaps = 0;
+  for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) {
+    const a = placed[i], b = placed[j];
+    const ra = Math.max(...(SIZES[a.type] || [1, 1])) / 2, rb = Math.max(...(SIZES[b.type] || [1, 1])) / 2;
+    const d = Math.hypot(a.obj.position.x - b.obj.position.x, a.obj.position.z - b.obj.position.z);
+    if (d < (ra + rb) * 0.6) overlaps++;
+  }
+  tests.push({ name: 'no overlaps', pass: overlaps === 0, detail: overlaps + ' overlapping pairs' });
+  // 4. everything inside the world
+  let outside = 0;
+  for (const r of placed) { const { x, z } = r.obj.position; if (x < 0 || z < 0 || x > WORLD || z > WORLD) outside++; }
+  tests.push({ name: 'inside the world', pass: outside === 0, detail: outside + ' outside' });
+  // 5. the scene has a subject: at least one vehicle or person
+  const subjects = placed.filter(r => r.type === 'lowrider' || r.type === 'covered_car' || r.type === 'person').length;
+  tests.push({ name: 'scene has a subject', pass: subjects > 0, detail: subjects + ' subjects' });
+  const pass = tests.every(t => t.pass);
+  const el = document.getElementById('hudCheck');
+  el.textContent = 'checker · ' + (pass ? 'PASS' : 'FAIL') + ' — ' + tests.filter(t => t.pass).length + '/' + tests.length + ' tests';
+  el.style.color = pass ? '#7dd87d' : '#ff6a5e';
+  el.title = tests.map(t => (t.pass ? '✓ ' : '✗ ') + t.name + ' (' + t.detail + ')').join('\n');
+  return { pass, tests };
+}
+
+// ---- cameras + clock ----
+let camMode = 'orbit', playing = false, t = 0; const DUR = 8;
+const hudCam = document.getElementById('hudCam'), hudClock = document.getElementById('hudClock'), bar = document.getElementById('bar');
+function setCam(m) { camMode = m; hudCam.textContent = 'camera · ' + m; }
+function togglePlay() { playing = !playing; document.getElementById('play').textContent = playing ? 'pause' : 'play'; }
+document.getElementById('play').onclick = togglePlay;
+const clock = new THREE.Clock();
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (playing) { t += dt; if (t > DUR) t = 0; }
+  const cx = city ? WORLD / 2 : 0, cz = city ? WORLD / 2 : 0;
+  if (camMode === 'orbit') { const a = t * 0.12; camera.position.set(cx + Math.sin(a) * 120, 52, cz + Math.cos(a) * 120); camera.lookAt(cx, 4, cz); }
+  if (camMode === 'street') { const hero = placed.find(r => r.type === 'lowrider'); const hx = hero ? hero.obj.position.x : 170, hz = hero ? hero.obj.position.z : 180; camera.position.set(hx - 13, 2.4, hz + 11); camera.lookAt(hx + 6, 1.6, hz - 2); }
+  if (camMode === 'crane') { camera.position.set(cx - 44, 6 + t * 5.2, cz - 34); camera.lookAt(cx, 3, cz); }
+  hudClock.textContent = t.toFixed(1) + 's / ' + DUR.toFixed(1) + 's';
+  bar.style.width = (t / DUR * 100) + '%';
+  renderer.render(scene, camera);
+}
+
+// ---- city + scene files (project format) ----
+async function loadStarter() {
+  city = await (await fetch('../cities/starter-city.json')).json();
+  placed.length = 0; buildCity();
+  document.getElementById('hudScene').textContent = 'stage — starter city';
+}
+document.getElementById('starter').onclick = loadStarter;
+document.getElementById('cityFile').addEventListener('change', async e => {
+  city = JSON.parse(await e.target.files[0].text()); placed.length = 0; buildCity();
+});
+document.getElementById('saveScene').onclick = () => {
+  const data = { app: 'kumsenye-project', version: 1, title: 'stage scene', fps: 24,
+    world: { city: 'cities/starter-city.json' },
+    placed: placed.map(r => ({ type: r.type, x: Math.round(r.obj.position.x), z: Math.round(r.obj.position.z), rot: +r.obj.rotation.y.toFixed(3) })) };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+  a.download = 'kumsenye-scene.json'; a.click();
+};
+const sceneFile = document.getElementById('sceneFile');
+document.getElementById('loadScene').onclick = () => sceneFile.click();
+sceneFile.addEventListener('change', async e => {
+  const data = JSON.parse(await e.target.files[0].text());
+  if (!city) await loadStarter();
+  for (const p of data.placed || []) placePiece(p.type, p.x, p.z, p.rot || 0);
+});
+loadStarter().then(() => { frame(); runChecker(); });
+window.__stage = { placed, placePiece, setCam, getCity: () => city, runChecker };
+</script>
+</body>
+</html>

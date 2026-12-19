@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — Head Stage (rig transplant)</title>
+<style>
+  body{margin:0;background:#101014;color:#eee;font-family:system-ui;padding:12px}
+  canvas{background:#0a0a12;border:2px solid #333}
+  .row{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
+  .ctl{display:flex;flex-direction:column;gap:2px;min-width:190px;margin-bottom:8px}
+  .ctl label{font-size:12px;color:#bbb;display:flex;justify-content:space-between}
+  button{background:#222;color:#eee;border:1px solid #555;padding:6px 12px;cursor:pointer;margin:4px 4px 4px 0}
+  small{color:#aaa;line-height:1.55;display:block;max-width:460px}
+  input[type=range]{width:190px}
+  #hud{font-size:13px;color:#ffd9a0;min-height:20px}
+</style></head>
+<body>
+<strong>KUMSENYE HEAD STAGE — RIG TRANSPLANT</strong><br><br>
+<div class="row">
+  <canvas id="stage" width="640" height="560"></canvas>
+  <div>
+    <div id="hud">loading premade head…</div>
+    <div class="ctl"><label>Jaw open <span id="v-jaw">0.00</span></label><input type="range" id="s-jaw" min="0" max="1" step="0.01" value="0"></div>
+    <div class="ctl"><label>Mouth wide <span id="v-wide">0.00</span></label><input type="range" id="s-wide" min="0" max="1" step="0.01" value="0"></div>
+    <div class="ctl"><label>Brow raise <span id="v-brow">0.00</span></label><input type="range" id="s-brow" min="0" max="1" step="0.01" value="0"></div>
+    <div class="ctl"><label>Blink <span id="v-blink">0.00</span></label><input type="range" id="s-blink" min="0" max="1" step="0.01" value="0"></div>
+    <button id="talk">▶ Test performance (talk loop)</button>
+    <button id="reset">Reset pose</button>
+    <small>
+      The premade head (Hunyuan3D, from Lotty's headshot) with the Kumsenye
+      morph rig transplanted in: the jaw, mouth corners, brows and eyelids are
+      vertex groups carved out of the real mesh and weighted by distance to
+      their landmarks. The four channels are the engine contract — the same
+      { jawOpen, mouthWide, browRaise, blink } the face rigger records and the
+      talk rig generates. Landmarks are measured from the mesh itself
+      (face axis, eye line, mouth line, chin) — see the HUD readout.
+    </small>
+  </div>
+</div>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js","three/addons/":"../vendor/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const hud = document.getElementById('hud');
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('stage'), antialias: true });
+renderer.setSize(640, 560);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a0a12);
+const camera = new THREE.PerspectiveCamera(38, 640 / 560, 0.01, 100);
+const key = new THREE.DirectionalLight(0xfff2e0, 2.6); key.position.set(1.5, 2, 3); scene.add(key);
+const rim = new THREE.DirectionalLight(0xff3344, 1.1); rim.position.set(-2.5, 1, -1.5); scene.add(rim);
+scene.add(new THREE.AmbientLight(0x445566, 1.5));
+
+const g = await new GLTFLoader().loadAsync('../library/heads/lotty-hero.glb');
+let mesh = null;
+g.scene.traverse(o => { if (o.isMesh && (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count)) mesh = o; });
+if (!mesh) { hud.textContent = 'no mesh found in head GLB'; throw new Error('no mesh'); }
+{
+  // The GLB export carries split verts + flat normals. Weld duplicates and
+  // recompute SMOOTH normals once, at load — this is the unwelded look's cure.
+  const { mergeVertices } = await import('three/addons/utils/BufferGeometryUtils.js');
+  const merged = mergeVertices(mesh.geometry, 1e-4);
+  merged.computeVertexNormals();
+  mesh.geometry.dispose();
+  mesh.geometry = merged;
+}
+
+// ---- measure the head from its own geometry -------------------------------
+let pos = mesh.geometry.attributes.position;
+let N = pos.count;
+const v = new THREE.Vector3();
+let mn = new THREE.Vector3(1e9, 1e9, 1e9), mx = new THREE.Vector3(-1e9, -1e9, -1e9);
+for (let i = 0; i < N; i++) { v.fromBufferAttribute(pos, i); mn.min(v); mx.max(v); }
+const H = mx.y - mn.y;                       // bust height in local units
+// face axis = the horizontal axis with the smaller span (the profile depth)
+const spanX = mx.x - mn.x, spanZ = mx.z - mn.z;
+const faceAxis = spanX < spanZ ? 'x' : 'z';
+const sign = 1;                              // resolved below by nose probe
+// nose probe: in the eye band, the most forward point sits near the centre
+// line of the other axis; check both ends, the nose end wins.
+function probe(dirSign) {
+  let best = -1e9;
+  for (let i = 0; i < N; i++) {
+    v.fromBufferAttribute(pos, i);
+    const yn = (v.y - mn.y) / H;
+    if (yn < 0.78 || yn > 0.88) continue;
+    const lat = faceAxis === 'z' ? v.x : v.z;
+    const cLat = faceAxis === 'z' ? (mn.x + mx.x) / 2 : (mn.z + mx.z) / 2;
+    if (Math.abs(lat - cLat) > 0.16 * (faceAxis === 'z' ? spanX : spanZ)) continue;
+    const fwd = faceAxis === 'z' ? v.z * dirSign : v.x * dirSign;
+    if (fwd > best) best = fwd;
+  }
+  return best;
+}
+const fwdSign = probe(1) >= probe(-1) ? 1 : -1;
+// landmarks as fractions of bust height, from the probe face line
+// MEASURED from the texture (Dec 18, 2026): the lip-red band sits at texture
+// v ~0.71 in the centre column -> mouth line at geometry frac 0.647 of the
+// bust. Eyes ~+0.045 H above the mouth, brows +0.085 H, chin -0.075 H.
+const mouthY = mn.y + H * 0.647, eyeY = mn.y + H * 0.692, chinY = mn.y + H * 0.572;
+const browY = mn.y + H * 0.732, jawPivotY = mn.y + H * 0.685;
+const eyeLat = (faceAxis === 'z' ? spanX : spanZ) * 0.155;
+const ctrLat = faceAxis === 'z' ? (mn.x + mx.x) / 2 : (mn.z + mx.z) / 2;
+const fwdAt = (y, lat) => { // most forward surface point near (y, lat)
+  let best = null, bd = 1e9;
+  for (let i = 0; i < N; i++) {
+    v.fromBufferAttribute(pos, i);
+    const vv = faceAxis === 'z' ? [v.x, v.y, v.z] : [v.z, v.y, v.x];
+    const d = Math.abs(vv[1] - y) * 3 + Math.abs(vv[0] - lat);
+    if (d < bd) { bd = d; best = vv[2] * fwdSign; }
+  }
+  return best;
+};
+const mouthFwd = fwdAt(mouthY, ctrLat);
+const ctrFwd = faceAxis === 'z' ? (mn.z + mx.z) / 2 : (mn.x + mx.x) / 2;
+hud.textContent = `head measured: ${N.toLocaleString()} verts · face axis ${faceAxis.toUpperCase()}${fwdSign > 0 ? '+' : '−'} · eye ${(eyeY).toFixed(2)} · mouth ${(mouthY).toFixed(2)} · chin ${(chinY).toFixed(2)} (local units)`;
+
+// ---- carve the morph rig ---------------------------------------------------
+// For every vertex: jaw weight (below the mouth line, hinged at the ear line),
+// corner weight (gaussian around each mouth corner), brow weight (band above
+// the eyes), lid weight (thin band at the eye line). Deforms are small rigid
+// moves of those weighted sets — a jaw ROTATION about the pivot for jawOpen.
+pos = mesh.geometry.attributes.position; N = pos.count; // rebind post-merge
+const base = new Float32Array(pos.array);
+const wJaw = new Float32Array(N), wWideL = new Float32Array(N), wWideR = new Float32Array(N),
+      wBrow = new Float32Array(N), wLid = new Float32Array(N);
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+for (let i = 0; i < N; i++) {
+  v.fromBufferAttribute(pos, i);
+  const lat = faceAxis === 'z' ? v.x : v.z;
+  const fwd = (faceAxis === 'z' ? v.z : v.x) * fwdSign;
+  const frontness = smooth(mouthFwd - H * 0.16, mouthFwd - H * 0.02, fwd);
+  // jaw: full below the mouth line on the front, fading up the sides
+  const dJaw = mouthY - v.y; // signed height below the mouth line
+  wJaw[i] = smooth(-H * 0.045, H * 0.01, dJaw) * (0.30 + 0.70 * frontness);
+  // mouth corners: blobs at (mouthY, ±cornerLat) on the surface
+  const cLat = (faceAxis === 'z' ? spanX : spanZ) * 0.085;
+  const dL = Math.hypot(v.y - mouthY, lat - (ctrLat - cLat)), dR = Math.hypot(v.y - mouthY, lat - (ctrLat + cLat));
+  wWideL[i] = Math.exp(-(dL * dL) / (2 * Math.pow(H * 0.035, 2))) * frontness;
+  wWideR[i] = Math.exp(-(dR * dR) / (2 * Math.pow(H * 0.035, 2))) * frontness;
+  // brows: band above the eyes across the front
+  wBrow[i] = smooth(browY - H * 0.03, browY + H * 0.005, v.y) * smooth(browY + H * 0.075, browY + H * 0.03, v.y) * frontness;
+  // lids: thin band right at the eye line around each eye
+  const dEye = Math.min(Math.hypot(v.y - eyeY, lat - (ctrLat - eyeLat)), Math.hypot(v.y - eyeY, lat - (ctrLat + eyeLat)));
+  wLid[i] = Math.exp(-(dEye * dEye) / (2 * Math.pow(H * 0.028, 2))) * frontness;
+}
+
+let rig = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 };
+const tmp = new THREE.Vector3();
+function applyRig() {
+  const jawAng = rig.jawOpen * 0.22;                    // ~17° at full — peaks only
+  for (let i = 0; i < N; i++) {
+    let x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2];
+    // jaw rotation about the pivot (pivot on the face axis at jawPivotY, centre line)
+    if (wJaw[i] > 0.001 && jawAng > 0) {
+      // rotate about the pivot line (at jawPivotY, on the head's centre depth).
+      // Opening = the chin swings DOWN and BACK: dy' = dy*cos + f*sin,
+      // f' = f*cos - dy*sin, where f = forward distance from the pivot depth.
+      const a = jawAng * wJaw[i];
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const dy = y - jawPivotY;
+      if (faceAxis === 'z') {
+        const f = (z - ctrFwd) * fwdSign;
+        const dy2 = dy * ca + f * sa, f2 = f * ca - dy * sa;
+        y = jawPivotY + dy2; z = ctrFwd + f2 * fwdSign;
+      } else {
+        const f = (x - ctrFwd) * fwdSign;
+        const dy2 = dy * ca + f * sa, f2 = f * ca - dy * sa;
+        y = jawPivotY + dy2; x = ctrFwd + f2 * fwdSign;
+      }
+    }
+    // corners pull outward+slightly up; brows rise; lids drop
+    const lat = faceAxis === 'z' ? x : z;
+    const out = (wWideR[i] - wWideL[i]) * rig.mouthWide * H * 0.02;
+    const upC = (wWideL[i] + wWideR[i]) * rig.mouthWide * H * 0.006;
+    const upB = wBrow[i] * rig.browRaise * H * 0.012;
+    const dnL = wLid[i] * rig.blink * H * 0.010;
+    if (faceAxis === 'z') x += out; else z += out;
+    y += upC + upB - dnL;
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  // normals follow the deform approximately: rotate jaw-region normals with
+  // the same angle (keeps the welded smooth shading coherent while posing).
+  const nrm = mesh.geometry.attributes.normal;
+  if (nrm) {
+    for (let i = 0; i < N; i++) {
+      if (wJaw[i] > 0.001 && jawAng > 0) {
+        const a = -jawAng * wJaw[i] * 0.85, ca = Math.cos(a), sa = Math.sin(a);
+        const ny = nrm.getY(i), nf = (faceAxis === 'z' ? nrm.getZ(i) : nrm.getX(i)) * fwdSign;
+        const ny2 = ny * ca + nf * sa, nf2 = nf * ca - ny * sa;
+        nrm.setY(i, ny2);
+        if (faceAxis === 'z') nrm.setZ(i, nf2 * fwdSign); else nrm.setX(i, nf2 * fwdSign);
+      }
+    }
+    nrm.needsUpdate = true;
+  }
+}
+
+// frame the head: centre on the face, camera on the face axis
+const headCtr = new THREE.Vector3((mn.x + mx.x) / 2, mouthY + H * 0.10, (mn.z + mx.z) / 2);
+if (faceAxis === 'z') camera.position.set(headCtr.x, headCtr.y + H * 0.02, headCtr.z + fwdSign * H * 0.80);
+else camera.position.set(headCtr.x + fwdSign * H * 0.80, headCtr.y + H * 0.02, headCtr.z);
+camera.lookAt(headCtr);
+scene.add(g.scene);
+
+const bind = (id, key) => {
+  const el = document.getElementById('s-' + id), lab = document.getElementById('v-' + id);
+  el.oninput = () => { rig[key] = +el.value; lab.textContent = (+el.value).toFixed(2); };
+};
+bind('jaw', 'jawOpen'); bind('wide', 'mouthWide'); bind('brow', 'browRaise'); bind('blink', 'blink');
+document.getElementById('reset').onclick = () => { rig = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 }; for (const id of ['jaw', 'wide', 'brow', 'blink']) { document.getElementById('s-' + id).value = 0; document.getElementById('v-' + id).textContent = '0.00'; } };
+let talkT = -1;
+document.getElementById('talk').onclick = () => { talkT = 0; };
+(function loop() {
+  requestAnimationFrame(loop);
+  if (talkT >= 0) {
+    talkT += 1 / 60;
+    rig.jawOpen = Math.max(0, Math.sin(talkT * 7) * 0.7 + Math.sin(talkT * 13.3) * 0.3) * 0.8;
+    rig.mouthWide = Math.max(0, Math.sin(talkT * 3.1)) * 0.6;
+    rig.browRaise = Math.max(0, Math.sin(talkT * 1.7)) * 0.7;
+    rig.blink = (talkT % 2.8) < 0.09 ? 1 : 0;
+    if (talkT > 4) { talkT = -1; rig = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 }; }
+  }
+  applyRig();
+  renderer.render(scene, camera);
+})();
+window.__headStage = { checksum: () => { let h = 0; for (let i = 0; i < N; i += 97) h += pos.getY(i) * (i + 1); return h; }, rig: () => rig, setRig: r => { rig = { ...rig, ...r }; }, mesh: () => mesh, landmarks: { eyeY, mouthY, chinY, faceAxis, fwdSign, H } };
+</script>
+</body></html>

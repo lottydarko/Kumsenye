@@ -1,0 +1,874 @@
+{
+ "baddie-blonde-blue-dress-singer.glb": {
+  "size": [
+   1.16,
+   1.91,
+   0.41
+  ],
+  "height": 1.91
+ },
+ "baddie-blonde-casual.glb": {
+  "size": [
+   0.56,
+   1.9,
+   0.38
+  ],
+  "height": 1.9
+ },
+ "baddie-blonde-phone-meshy.glb": {
+  "size": [
+   0.71,
+   1.9,
+   0.51
+  ],
+  "height": 1.9
+ },
+ "baddie-selfie-pose-brunette.glb": {
+  "size": [
+   0.67,
+   1.91,
+   0.53
+  ],
+  "height": 1.91
+ },
+ "carry-object-idle.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "cast-spell-forward.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "climb-ladder.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "crawl-forward.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "crouch-walk.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "crouching-idle.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "crowd-01-cheering-soccer-fan.glb": {
+  "size": [
+   1.57,
+   1.91,
+   0.35
+  ],
+  "height": 1.91
+ },
+ "crowd-02-walking-pedestrian-man.glb": {
+  "size": [
+   0.72,
+   1.9,
+   0.86
+  ],
+  "height": 1.9
+ },
+ "crowd-03-walking-pedestrian-woman.glb": {
+  "size": [
+   0.82,
+   1.9,
+   0.59
+  ],
+  "height": 1.9
+ },
+ "crowd-04-rapper-character.glb": {
+  "size": [
+   0.73,
+   1.89,
+   0.6
+  ],
+  "height": 1.89
+ },
+ "crowd-05-blonde-man.glb": {
+  "size": [
+   0.67,
+   1.9,
+   0.41
+  ],
+  "height": 1.9
+ },
+ "crowd-06-woman-with-shopping-bags.glb": {
+  "size": [
+   0.91,
+   1.91,
+   0.35
+  ],
+  "height": 1.91
+ },
+ "crowd-07-woman-with-curly-hair.glb": {
+  "size": [
+   0.64,
+   1.91,
+   0.4
+  ],
+  "height": 1.91
+ },
+ "crowd-08-young-man-in-leather-jacket.glb": {
+  "size": [
+   0.68,
+   1.91,
+   0.39
+  ],
+  "height": 1.91
+ },
+ "crowd-09-young-man-in-white-t-shirt.glb": {
+  "size": [
+   0.7,
+   1.91,
+   0.36
+  ],
+  "height": 1.91
+ },
+ "crowd-10-young-woman-in-white-t-shirt.glb": {
+  "size": [
+   0.65,
+   1.9,
+   0.35
+  ],
+  "height": 1.9
+ },
+ "crowd-11-woman-with-hands-in-pockets.glb": {
+  "size": [
+   0.67,
+   1.91,
+   0.39
+  ],
+  "height": 1.91
+ },
+ "crowd-12-woman-with-long-black-hair.glb": {
+  "size": [
+   0.57,
+   1.9,
+   0.46
+  ],
+  "height": 1.9
+ },
+ "crowd-13-businesswoman-character.glb": {
+  "size": [
+   0.61,
+   1.9,
+   0.39
+  ],
+  "height": 1.9
+ },
+ "crowd-14-businessman-with-briefcase.glb": {
+  "size": [
+   0.71,
+   1.9,
+   0.88
+  ],
+  "height": 1.9
+ },
+ "crowd-15-athlete-in-tracksuit.glb": {
+  "size": [
+   0.73,
+   1.9,
+   0.36
+  ],
+  "height": 1.9
+ },
+ "crowd-16-brazilian-woman-character.glb": {
+  "size": [
+   0.56,
+   1.91,
+   0.38
+  ],
+  "height": 1.91
+ },
+ "crowd-17-man-taking-selfie.glb": {
+  "size": [
+   0.96,
+   1.91,
+   0.71
+  ],
+  "height": 1.91
+ },
+ "crowd-18-basketball-player-character.glb": {
+  "size": [
+   0.82,
+   1.91,
+   0.4
+  ],
+  "height": 1.91
+ },
+ "crowd-19-cyberpunk-woman-character.glb": {
+  "size": [
+   0.62,
+   1.91,
+   0.32
+  ],
+  "height": 1.91
+ },
+ "crowd-20-woman-with-open-arms.glb": {
+  "size": [
+   1.69,
+   1.9,
+   0.33
+  ],
+  "height": 1.9
+ },
+ "death-backwards.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "dodge-roll.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "empire-logo-3d.glb": {
+  "size": [
+   1.84,
+   1.42,
+   0.13
+  ],
+  "height": 1.42
+ },
+ "getting-up.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "hanging-idle.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "hard-landing.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "head-hit-reaction.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "injured-walk.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "jump.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "model-barrier.glb": {
+  "size": [
+   0.14,
+   0.13,
+   0.22
+  ],
+  "height": 0.13
+ },
+ "model-guard-rail-section.glb": {
+  "size": [
+   65534,
+   34732,
+   3928
+  ],
+  "height": 34732
+ },
+ "model-high-speed-power-car.glb": {
+  "size": [
+   65534,
+   65534,
+   65534
+  ],
+  "height": 65534
+ },
+ "model-metro-driving-car.glb": {
+  "size": [
+   65534,
+   65534,
+   65534
+  ],
+  "height": 65534
+ },
+ "model-rail-track-ballasted-3m.glb": {
+  "size": [
+   65534,
+   5240,
+   65534
+  ],
+  "height": 5240
+ },
+ "model-signal-gantry.glb": {
+  "size": [
+   65534,
+   62326,
+   17642
+  ],
+  "height": 62326
+ },
+ "model-streetlight.glb": {
+  "size": [
+   0.05,
+   0.67,
+   0.23
+  ],
+  "height": 0.67
+ },
+ "model-traffic-cone.glb": {
+  "size": [
+   0.08,
+   0.09,
+   0.08
+  ],
+  "height": 0.09
+ },
+ "model-train-subway.glb": {
+  "size": [
+   1.35,
+   1.93,
+   2.6
+  ],
+  "height": 1.93
+ },
+ "model-train-track.glb": {
+  "size": [
+   1,
+   0.15,
+   1
+  ],
+  "height": 0.15
+ },
+ "model-tunnel-portal-slab-track.glb": {
+  "size": [
+   65534,
+   60710,
+   65534
+  ],
+  "height": 60710
+ },
+ "model-viaduct-span.glb": {
+  "size": [
+   27298,
+   45588,
+   65534
+  ],
+  "height": 45588
+ },
+ "nod-yes.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "open-door-push.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "pick-up-object.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "point-forward.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "prop-all-caged-hanging-light.glb": {
+  "size": [
+   1.16,
+   0.75,
+   0.31
+  ],
+  "height": 0.75
+ },
+ "prop-all-drawer-cabinet.glb": {
+  "size": [
+   1.14,
+   1.88,
+   0.49
+  ],
+  "height": 1.88
+ },
+ "prop-all-exterior-aircon-unit.glb": {
+  "size": [
+   0.8,
+   0.93,
+   0.37
+  ],
+  "height": 0.93
+ },
+ "prop-all-industrial-pipe-lamp.glb": {
+  "size": [
+   0.18,
+   0.39,
+   0.26
+  ],
+  "height": 0.39
+ },
+ "prop-all-lightbulb-led.glb": {
+  "size": [
+   0.06,
+   0.1,
+   0.06
+  ],
+  "height": 0.1
+ },
+ "prop-dirt-bike-meshy.glb": {
+  "size": [
+   1.9,
+   1.11,
+   0.71
+  ],
+  "height": 1.11
+ },
+ "prop-dirt-bike-rider-meshy.glb": {
+  "size": [
+   0.92,
+   1.9,
+   1.07
+  ],
+  "height": 1.9
+ },
+ "prop-s04-circuit-board.glb": {
+  "size": [
+   0.4,
+   0.08,
+   0.4
+  ],
+  "height": 0.08
+ },
+ "prop-s04-industrial-microscope.glb": {
+  "size": [
+   0.21,
+   0.46,
+   0.5
+  ],
+  "height": 0.46
+ },
+ "prop-s04-industrial-storage-cart.glb": {
+  "size": [
+   1.6,
+   1.38,
+   1.1
+  ],
+  "height": 1.38
+ },
+ "prop-s04-medical-box.glb": {
+  "size": [
+   0.53,
+   0.12,
+   0.52
+  ],
+  "height": 0.12
+ },
+ "prop-s04-metal-stool-01.glb": {
+  "size": [
+   0.35,
+   0.88,
+   0.35
+  ],
+  "height": 0.88
+ },
+ "prop-s04-mounted-fluorescent-lights.glb": {
+  "size": [
+   0.91,
+   0.04,
+   0.05
+  ],
+  "height": 0.04
+ },
+ "prop-s05-brass-candleholders.glb": {
+  "size": [
+   0.41,
+   0.84,
+   0.36
+  ],
+  "height": 0.84
+ },
+ "prop-s05-ceramic-vase-01.glb": {
+  "size": [
+   0.2,
+   0.4,
+   0.2
+  ],
+  "height": 0.4
+ },
+ "prop-s05-chandelier-01.glb": {
+  "size": [
+   74.65,
+   81.55,
+   79.83
+  ],
+  "height": 81.55
+ },
+ "prop-s05-gothic-cabinet.glb": {
+  "size": [
+   1.72,
+   2.81,
+   1.02
+  ],
+  "height": 2.81
+ },
+ "prop-s05-greenchair-01.glb": {
+  "size": [
+   0.67,
+   1.06,
+   0.66
+  ],
+  "height": 1.06
+ },
+ "prop-s05-mantel-clock-01.glb": {
+  "size": [
+   0.34,
+   0.21,
+   0.13
+  ],
+  "height": 0.21
+ },
+ "prop-s06-bunsen-burner.glb": {
+  "size": [
+   0.14,
+   0.17,
+   0.14
+  ],
+  "height": 0.17
+ },
+ "prop-s06-chemistry-set.glb": {
+  "size": [
+   0.28,
+   0.43,
+   0.16
+  ],
+  "height": 0.43
+ },
+ "prop-s06-modular-electric-cables.glb": {
+  "size": [
+   0.21,
+   0.99,
+   0.32
+  ],
+  "height": 0.99
+ },
+ "prop-s06-modular-industrial-pipes-01.glb": {
+  "size": [
+   0.61,
+   1.95,
+   0.31
+  ],
+  "height": 1.95
+ },
+ "prop-s06-vintage-microscope.glb": {
+  "size": [
+   0.11,
+   0.4,
+   0.18
+  ],
+  "height": 0.4
+ },
+ "prop-s09-flood-lights.glb": {
+  "size": [
+   0.77,
+   2.31,
+   1.31
+  ],
+  "height": 2.31
+ },
+ "prop-s09-lifebuoy.glb": {
+  "size": [
+   0.78,
+   0.84,
+   0.16
+  ],
+  "height": 0.84
+ },
+ "prop-s09-modular-pipes.glb": {
+  "size": [
+   2.12,
+   2.27,
+   0.47
+  ],
+  "height": 2.27
+ },
+ "prop-s09-plastic-crate-01.glb": {
+  "size": [
+   0.3,
+   0.26,
+   0.41
+  ],
+  "height": 0.26
+ },
+ "prop-s09-wetfloorsign-01.glb": {
+  "size": [
+   0.3,
+   0.63,
+   0.36
+  ],
+  "height": 0.63
+ },
+ "prop-s15-boombox.glb": {
+  "size": [
+   0.72,
+   0.47,
+   0.19
+  ],
+  "height": 0.47
+ },
+ "prop-s15-cassette-player.glb": {
+  "size": [
+   0.13,
+   0.05,
+   0.24
+  ],
+  "height": 0.05
+ },
+ "prop-s15-megaphone-01.glb": {
+  "size": [
+   0.37,
+   0.3,
+   0.23
+  ],
+  "height": 0.3
+ },
+ "prop-s15-security-camera-01.glb": {
+  "size": [
+   0.17,
+   0.29,
+   0.55
+  ],
+  "height": 0.29
+ },
+ "prop-s15-security-camera-02.glb": {
+  "size": [
+   0.14,
+   0.18,
+   0.34
+  ],
+  "height": 0.18
+ },
+ "prop-s15-television-02.glb": {
+  "size": [
+   0.4,
+   0.41,
+   0.35
+  ],
+  "height": 0.41
+ },
+ "prop-s19-cardboard-box-01.glb": {
+  "size": [
+   0.39,
+   0.34,
+   0.52
+  ],
+  "height": 0.34
+ },
+ "prop-s19-cash-register.glb": {
+  "size": [
+   0.6,
+   0.62,
+   0.44
+  ],
+  "height": 0.62
+ },
+ "prop-s19-metal-trash-can.glb": {
+  "size": [
+   0.61,
+   0.98,
+   0.56
+  ],
+  "height": 0.98
+ },
+ "prop-s19-plastic-crate-02.glb": {
+  "size": [
+   0.51,
+   0.25,
+   0.41
+  ],
+  "height": 0.25
+ },
+ "prop-s19-russian-food-cans-01.glb": {
+  "size": [
+   0.05,
+   0.08,
+   0.05
+  ],
+  "height": 0.08
+ },
+ "prop-s19-vending-machine.glb": {
+  "size": [
+   65534,
+   65534,
+   40212
+  ],
+  "height": 65534
+ },
+ "run-jump.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "running.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "sprinting-forward.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "standing-idle.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "standing-up-from-back.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "swim-forward.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "throw-overhand.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "turn-left-90.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "turn-right-90.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "vault-obstacle.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "walk-backwards.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "walk-strafe-left.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ },
+ "walking.glb": {
+  "size": [
+   0.1,
+   0.1,
+   0
+  ],
+  "height": 0.1
+ }
+}

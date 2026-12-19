@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — Mocap Tracker</title>
+<style>
+  body{margin:0;background:#101014;color:#eee;font-family:system-ui;padding:12px}
+  canvas{background:#0a0a12;border:2px solid #333}
+  .row{display:flex;gap:14px;flex-wrap:wrap}
+  button{background:#222;color:#eee;border:1px solid #555;padding:6px 12px;cursor:pointer;margin:4px 4px 4px 0}
+  small{color:#aaa;line-height:1.5;display:block;max-width:900px}
+  #log{color:#8f8;white-space:pre-line}
+</style></head>
+<body>
+<strong>KUMSENYE MOCAP TRACKER</strong> — video in, sequenced body rig out.<br><br>
+<div class="row">
+  <canvas id="stage" width="640" height="480"></canvas>
+  <div>
+    <button id="cam">Start camera</button>
+    <button id="loadvid">Load video file</button>
+    <input type="file" id="vfile" accept="video/*" style="display:none">
+    <button id="rec" disabled>● Record rig</button>
+    <button id="save" disabled>Save mocap rig JSON</button>
+    <div id="log">Loading tracker (local files, no network)…</div>
+    <small>
+      MediaPipe Pose runs on YOUR machine from vendored files — 33 body
+      landmarks per frame at render fps, written as the standard mocap rig:
+      { fps, frames: [ { joints: { name: [x, y, z] } } ] }.<br>
+      The same frame numbers the talk rig and face rig use — body, face and
+      voice all land on one timeline. Save the rig, hand it to the engine,
+      and any character can wear the performance.
+    </small>
+  </div>
+</div>
+<video id="vid" playsinline muted style="display:none"></video>
+<script type="module">
+import { FilesetResolver, PoseLandmarker } from '../vendor/vision_bundle.mjs';
+const JOINTS = ['nose','left_eye_inner','left_eye','left_eye_outer','right_eye_inner','right_eye','right_eye_outer','left_ear','right_ear','mouth_left','mouth_right','left_shoulder','right_shoulder','left_elbow','right_elbow','left_wrist','right_wrist','left_pinky','right_pinky','left_index','right_index','left_thumb','right_thumb','left_hip','right_hip','left_knee','right_knee','left_ankle','right_ankle','left_heel','right_heel','left_foot_index','right_foot_index'];
+const cv = document.getElementById('stage'), ctx = cv.getContext('2d');
+const vid = document.getElementById('vid');
+const log = m => document.getElementById('log').textContent = m;
+const FPS = 24;
+let landmarker = null, recording = false, rigFrames = [], lastT = -1, streamOn = false;
+
+const vision = await FilesetResolver.forVisionTasks('../vendor/wasm');
+landmarker = await PoseLandmarker.createFromOptions(vision, {
+  baseOptions: { modelAssetPath: '../vendor/pose_landmarker.task', delegate: 'CPU' },
+  runningMode: 'VIDEO', numPoses: 1,
+});
+log('Tracker ready. Start the camera or load a video.');
+document.getElementById('rec').disabled = false;
+
+function drawSkeleton(lms) {
+  ctx.fillStyle = '#0a0a12'; ctx.fillRect(0, 0, 640, 480);
+  if (vid.readyState >= 2) ctx.drawImage(vid, 0, 0, 640, 480);
+  if (!lms) return;
+  ctx.fillStyle = '#f5d76e'; ctx.strokeStyle = '#c22'; ctx.lineWidth = 2;
+  const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[0,11],[0,12]];
+  ctx.beginPath();
+  for (const [a, b] of BONES) { ctx.moveTo(lms[a].x * 640, lms[a].y * 480); ctx.lineTo(lms[b].x * 640, lms[b].y * 480); }
+  ctx.stroke();
+  for (const p of lms) { ctx.beginPath(); ctx.arc(p.x * 640, p.y * 480, 3, 0, 7); ctx.fill(); }
+}
+function tick() {
+  requestAnimationFrame(tick);
+  if (!landmarker || vid.readyState < 2 || vid.paused) { if (!streamOn) drawSkeleton(null); return; }
+  const t = vid.currentTime;
+  if (t === lastT) return; lastT = t;
+  let res = null;
+  try { res = landmarker.detectForVideo(vid, performance.now()); } catch {}
+  const lms = res && res.landmarks && res.landmarks[0];
+  drawSkeleton(lms || null);
+  if (recording) {
+    const joints = {};
+    if (lms) lms.forEach((p, i) => joints[JOINTS[i]] = [+p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4)]);
+    rigFrames.push({ joints });
+    log(`Recording… frame ${rigFrames.length}`);
+  }
+}
+requestAnimationFrame(tick);
+
+document.getElementById('cam').onclick = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+  vid.srcObject = stream; streamOn = true; await vid.play();
+  log('Camera live. Hit Record rig, move, hit it again to stop.');
+};
+document.getElementById('loadvid').onclick = () => document.getElementById('vfile').click();
+document.getElementById('vfile').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  vid.srcObject = null; streamOn = false; vid.src = URL.createObjectURL(f); vid.loop = true; vid.play();
+  log('Video loaded and looping. Hit Record rig to capture its motion.');
+};
+document.getElementById('rec').onclick = () => {
+  recording = !recording;
+  document.getElementById('rec').textContent = recording ? '■ Stop' : '● Record rig';
+  if (!recording) {
+    document.getElementById('save').disabled = rigFrames.length === 0;
+    log(`Captured ${rigFrames.length} frames. Save the rig, or record again to replace.`);
+    if (!recording && rigFrames.length) window.__lastRig = rigFrames;
+  } else rigFrames = [];
+};
+document.getElementById('save').onclick = () => {
+  const rig = { app: 'kumsenye-mocap', version: 1, fps: FPS, jointNames: JOINTS, frames: rigFrames };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(rig)], { type: 'application/json' }));
+  a.download = 'mocap-rig.json'; a.click(); URL.revokeObjectURL(a.href);
+};
+window.__mocap = { get ready() { return !!landmarker; }, get frames() { return rigFrames; }, JOINTS };
+</script>
+</body></html>

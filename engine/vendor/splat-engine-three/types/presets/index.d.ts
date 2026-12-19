@@ -1,0 +1,13 @@
+export { ThirdPersonCamera } from './camera/third-person-camera';
+export type { ThirdPersonCameraOptions } from './camera/third-person-camera';
+export type { CameraHost, CameraPreset, TargetSupplier, Vec3Like } from './camera/camera-preset';
+export { playReveal, DEFAULT_REVEAL_PRESET } from './character/character-reveal';
+export type { RevealPreset, PlayRevealOptions, RevealRun, RevealTarget } from './character/character-reveal';
+export { BodyShapeVariant, BODY_PART_SLUGS, buildStretch } from './character/body-shape';
+export type { ProportionSpec } from './character/body-shape';
+export { mergeSocketLoadout, isSocketRemoval } from './character/socket-loadout';
+export type { SocketLoadout, SocketOverride, ResolvedSocketItem } from './character/socket-loadout';
+export { BoneOverlay } from './visual/bone-overlay';
+export type { BoneOverlayOptions } from './visual/bone-overlay';
+export { MeshFlash } from './vfx/mesh-flash';
+export type { MeshFlashOptions } from './vfx/mesh-flash';

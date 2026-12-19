@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KUMSENYE — City Builder</title>
+<style>
+  body{margin:0;background:#101014;color:#eee;font-family:system-ui;display:flex;gap:12px;padding:12px;box-sizing:border-box}
+  #left{display:flex;flex-direction:column;gap:8px}
+  canvas#grid{background:#1a1a20;border:2px solid #333;cursor:crosshair}
+  canvas#grid.pad{border-color:#c22}
+  button{background:#222;color:#eee;border:1px solid #555;padding:6px 10px;cursor:pointer}
+  button:hover{background:#333}
+  .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  small{color:#aaa;line-height:1.5}
+  #sel{color:#fff}
+  #status{color:#f66;min-height:1.2em}
+  #topdown{background:#0d0d11;border:2px solid #333}
+  .pack{background:#1c1c24;border:1px solid #555;padding:7px 9px;cursor:grab;user-select:none;text-align:center;min-width:86px}
+  .pack:hover{border-color:#c22}
+  .pack b{display:block;font-size:14px}
+  .pack span{color:#aaa;font-size:10px}
+  #grid.dragover, #topdown.dragover{border-color:#ff0}
+</style></head>
+<body>
+<div id="left">
+  <strong>KUMSENYE CITY BUILDER</strong>
+  <canvas id="grid" width="640" height="640"></canvas>
+  <div class="row">
+    <span id="sel">Selected block: — · height 0</span>
+    <button id="up">▲ Taller</button>
+    <button id="down">▼ Shorter</button>
+    <button id="wider">⇆ Wider</button>
+    <button id="narrower">⇤⇥ Narrower</button>
+    <button id="clear">Clear</button>
+    <button id="export">Export city.json</button>
+    <button id="import">Import</button>
+    <input type="file" id="file" accept=".json" style="display:none">
+  </div>
+    <div class="preset" draggable="true" data-preset="block"><b>🏬 Block</b><span>2×2 · h 6</span></div>
+    <div class="preset" draggable="true" data-preset="row"><b>🏘 Row</b><span>4×1 · h 3</span></div>
+    <div class="preset" draggable="true" data-preset="slab"><b>🏭 Slab</b><span>3×2 · h 4</span></div>
+    <div class="preset" draggable="true" data-preset="plaza"><b>⬜ Plaza</b><span>3×3 · street</span></div>
+  </div>
+  <strong>CITY STARTER PACK</strong> — drag onto the grid or the blueprint view
+  <div class="row" id="pack">
+    <div class="pack" draggable="true" data-place="tower"><b>🏢 Tower</b><span>1 cell · 30 m</span></div>
+    <div class="pack" draggable="true" data-place="block"><b>🏬 Block</b><span>2×2 · 18 m</span></div>
+    <div class="pack" draggable="true" data-place="row"><b>🏘 Row</b><span>4×1 · 9 m</span></div>
+    <div class="pack" draggable="true" data-place="slab"><b>🏭 Slab</b><span>3×2 · 12 m</span></div>
+    <div class="pack" draggable="true" data-place="lowrider"><b>🚗 Lowrider</b><span>4.6 × 1.9 m</span></div>
+    <div class="pack" draggable="true" data-place="bus"><b>🚌 Bus</b><span>12 × 2.6 m</span></div>
+    <div class="pack" draggable="true" data-place="train"><b>🚇 Subway car</b><span>19.5 × 2.9 m</span></div>
+    <div class="pack" draggable="true" data-place="rail"><b>🛤 Rail line</b><span>full row</span></div>
+    <div class="pack" draggable="true" data-place="streetlight"><b>💡 Streetlight</b><span>real prop</span></div>
+    <div class="pack" draggable="true" data-place="cone"><b>🚧 Cone</b><span>real prop</span></div>
+    <div class="pack" draggable="true" data-place="barrier"><b>⛔ Barrier</b><span>real prop</span></div>
+    <div class="pack" draggable="true" data-place="person"><b>🧍 Person</b><span>1.9 m</span></div>
+    <div class="pack" draggable="true" data-place="empire"><b>👑 EMPIRE</b><span>sign anchor</span></div>
+  </div>
+  <div id="status"></div>
+  <small>
+    Move onto a block, press ENTER to engage it (click works too). While engaged:<br>
+    ↑ = taller, ↓ = shorter, ←/→ = narrower / wider (building grows across<br>
+    neighbouring cells at the same height; narrower trims the edge back).<br>
+    ENTER again releases. Darker = taller. Height 0 = street, 10 = max.<br>
+    STARTER PACK: drag any piece onto the grid or the blueprint — buildings stamp<br>
+    their footprint, vehicles / train / props land as placed objects you can drag<br>
+    to move, right-click a placed object to remove it. R rotates the selected one.<br>
+    SCALE: everything is measured — people 1.90 m, lowrider 4.6 m, subway car 19.5 m.<br>
+    XBOX CONTROLLER: stick / D-pad moves, A = engage then taller, B = shorter,<br>
+    bumpers LB/RB = narrower / wider, X = release, Y = export.
+  </small>
+</div>
+<div>
+  <strong>TOP-DOWN BLUEPRINT VIEW</strong> — calculated from the real asset library<br>
+  <canvas id="topdown" width="640" height="640"></canvas>
+  <div class="row"><span id="tdinfo">—</span></div>
+  <small>
+    True plan view, drawn to scale from measured assets (see ASSET-SCALE.md):<br>
+    1 cell = 12 m. Building shade = height (dark = tall). Streets are road grid.<br>
+    Gold marks = EMPIRE sign anchor (the one rigid 3D logo object, 1.84 × 1.42 m native,<br>
+    placed at display scale). Car = hero lowrider footprint 4.6 × 1.9 m, train = subway<br>
+    car 19.5 m on its track line, person = 1.9 m — all drawn at real relative size<br>
+    so you can see what actually fits on a street before a chase is routed through it.
+  </small>
+</div>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+const N = 32, MAXH = 10;
+let grid = new Array(N * N).fill(0);
+let brushRoad = false;
+const cv = document.getElementById('grid'), gx = cv.getContext('2d');
+const CELL = cv.width / N;
+let cursor = { x: 16, y: 16 };
+
+function buildingId(x, y) {
+  // the connected footprint of same-height cells this cell belongs to
+  const h = grid[y * N + x]; if (!h) return [];
+  const seen = new Set(), stack = [[x, y]], out = [];
+  while (stack.length) {
+    const [cx, cy] = stack.pop(), k = cy * N + cx;
+    if (seen.has(k) || grid[k] !== h) continue;
+    seen.add(k); out.push([cx, cy]);
+    stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+  }
+  return out;
+}
+function draw() {
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const h = grid[y * N + x];
+    if (h === 0) { gx.fillStyle = '#3a3a42'; }
+    else { const v = 235 - Math.round((h / MAXH) * 200); gx.fillStyle = `rgb(${v},${v},${v})`; }
+    gx.fillRect(x * CELL, y * CELL, CELL - 1, CELL - 1);
+    if (h > 0) { gx.fillStyle = h > 5 ? '#fff' : '#000'; gx.font = '10px system-ui'; gx.fillText(h, x * CELL + 6, y * CELL + 13); }
+  }
+  if (engaged) { // outline the engaged building's whole footprint
+    gx.strokeStyle = '#ff0'; gx.lineWidth = 2;
+    for (const [fx, fy] of buildingId(engaged.x, engaged.y)) gx.strokeRect(fx * CELL + 1, fy * CELL + 1, CELL - 2, CELL - 2);
+  }
+  gx.strokeStyle = '#f33'; gx.lineWidth = 2;
+  gx.strokeRect(cursor.x * CELL, cursor.y * CELL, CELL, CELL);
+  if (typeof drawObjects === 'function') drawObjects(gx, CELL / CELL_M, 0);
+}
+// ---- TOP-DOWN BLUEPRINT VIEW — calculated to scale from measured assets ----
+// Scale law (ASSET-SCALE.md): 1 grid cell = 12 m. People 1.90 m, hero lowrider
+// 4.6 x 1.9 m, subway car 19.5 m long, EMPIRE logo native 1.84 x 1.42 m.
+const CELL_M = 12;
+const td = document.getElementById('topdown'), tx = td.getContext('2d');
+const TDPX = td.width / (N * CELL_M); // pixels per metre
+function rebuild3D() { drawTopDown(); }
+function drawTopDown() {
+  const W = td.width;
+  tx.fillStyle = '#0d0d11'; tx.fillRect(0, 0, W, W);
+  // street surface + lane dashes on street cells
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    if (grid[y * N + x] !== 0) continue;
+    tx.fillStyle = '#232329'; tx.fillRect(x * CELL, y * CELL, CELL, CELL);
+    tx.fillStyle = '#4a4a35';
+    tx.fillRect(x * CELL + CELL / 2 - 0.5, y * CELL + 2, 1, 4);
+    tx.fillRect(x * CELL + CELL / 2 - 0.5, y * CELL + CELL - 6, 1, 4);
+  }
+  // buildings: plan footprint, shade by height, height in metres labelled
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const h = grid[y * N + x]; if (!h) continue;
+    const v = 235 - Math.round((h / MAXH) * 200);
+    tx.fillStyle = `rgb(${v},${v},${v})`;
+    tx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+    tx.fillStyle = h > 5 ? '#fff' : '#000'; tx.font = '9px system-ui';
+    tx.fillText((h * 3) + 'm', x * CELL + 3, y * CELL + CELL - 4);
+  }
+  let th = 0;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (grid[y * N + x] > th) th = grid[y * N + x];
+  drawObjects(tx, TDPX, 0);
+  // scale bar: 50 m
+  tx.fillStyle = '#eee'; tx.fillRect(10, W - 16, 50 * TDPX, 3);
+  tx.font = '10px system-ui'; tx.fillText('50 m', 12, W - 20);
+  const info = document.getElementById('tdinfo');
+  if (info) info.textContent = `City ${N * CELL_M} m × ${N * CELL_M} m · cell ${CELL_M} m · buildings ${(grid.filter(v => v > 0).length)} · tallest ${th * 3} m`;
+}
+// ---- PLACED OBJECTS — the starter pack layer ----
+// Buildings live in the height grid. Everything else (vehicles, train, rail,
+// props, people, the EMPIRE anchor) is a placed object with a REAL footprint
+// in metres. Same list drives the world builder and, later, the scene builder.
+const OBJECT_DEFS = {
+  lowrider:    { label: 'LOWRIDER', w: 4.6,  d: 1.9,  color: '#7a1016', asset: 'car-lab hero car / lowriderCarModel' },
+  bus:         { label: 'BUS',      w: 12,   d: 2.6,  color: '#2a5d8a', asset: 'city bus (real class size)' },
+  train:       { label: 'SUBWAY',   w: 19.5, d: 2.9,  color: '#8a8f99', asset: 'model-train-subway.glb' },
+  rail:        { label: 'RAIL',     w: 384,  d: 3.2,  color: '#3d3d46', asset: 'model-train-track.glb' },
+  streetlight: { label: 'LIGHT',    w: 0.5,  d: 0.5,  color: '#d8c25a', asset: 'model-streetlight.glb' },
+  cone:        { label: 'CONE',     w: 0.4,  d: 0.4,  color: '#e07b2a', asset: 'model-traffic-cone.glb' },
+  barrier:     { label: 'BARRIER',  w: 2.0,  d: 0.5,  color: '#c9c9c9', asset: 'model-barrier.glb' },
+  person:      { label: 'PERSON',   w: 0.5,  d: 0.5,  color: '#f5d76e', asset: 'crowd-*.glb (1.90 m)' },
+  empire:      { label: 'EMPIRE',   w: 18.4, d: 14.2, color: '#d4af37', asset: 'empire-logo-3d.glb at 10x display scale' },
+};
+let objects = [];   // {type, x, y (metres, city coords), rot (0|1 = 90deg)}
+let selectedObj = -1;
+function placeObject(type, mx, my) {
+  const def = OBJECT_DEFS[type]; if (!def) return;
+  objects.push({ type, x: Math.round(mx), y: Math.round(my), rot: 0 });
+  selectedObj = objects.length - 1;
+  draw(); drawTopDown();
+}
+function objAt(mx, my) {
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const o = objects[i], def = OBJECT_DEFS[o.type];
+    const w = o.rot ? def.d : def.w, d = o.rot ? def.w : def.d;
+    if (Math.abs(mx - o.x) <= w / 2 && Math.abs(my - o.y) <= d / 2) return i;
+  }
+  return -1;
+}
+function drawObjects(ctx2d, pxPerM, originPx) {
+  objects.forEach((o, i) => {
+    const def = OBJECT_DEFS[o.type];
+    const w = (o.rot ? def.d : def.w) * pxPerM, d = (o.rot ? def.w : def.d) * pxPerM;
+    const x = originPx + o.x * pxPerM - w / 2, y = originPx + o.y * pxPerM - d / 2;
+    ctx2d.fillStyle = def.color; ctx2d.fillRect(x, y, w, d);
+    if (i === selectedObj) { ctx2d.strokeStyle = '#ff0'; ctx2d.lineWidth = 2; ctx2d.strokeRect(x - 1, y - 1, w + 2, d + 2); }
+    if (w > 26) { ctx2d.fillStyle = '#fff'; ctx2d.font = '9px system-ui'; ctx2d.fillText(def.label, x + 3, y + Math.min(d - 3, 11)); }
+  });
+}
+// drag from the tray
+let dragType = null;
+document.querySelectorAll('.pack').forEach(el => {
+  el.addEventListener('dragstart', e => { dragType = el.dataset.place; e.dataTransfer.setData('text/plain', dragType); });
+});
+for (const target of [cv, document.getElementById('topdown')]) {
+  target.addEventListener('dragover', e => { e.preventDefault(); target.classList.add('dragover'); });
+  target.addEventListener('dragleave', () => target.classList.remove('dragover'));
+  target.addEventListener('drop', e => {
+    e.preventDefault(); target.classList.remove('dragover');
+    const type = e.dataTransfer.getData('text/plain') || dragType; if (!type) return;
+    const r = target.getBoundingClientRect();
+    const gxM = (e.clientX - r.left) / r.width * N * CELL_M, gyM = (e.clientY - r.top) / r.height * N * CELL_M;
+    dropPlace(type, Math.floor(gxM / CELL_M), Math.floor(gyM / CELL_M), gxM, gyM);
+  });
+}
+function dropPlace(type, cellX, cellY, mx, my) {
+  const stamp = { tower: [1, 1, 10], block: [2, 2, 6], row: [4, 1, 3], slab: [3, 2, 4] }[type];
+  if (stamp) {
+    for (let dy = 0; dy < stamp[1]; dy++) for (let dx = 0; dx < stamp[0]; dx++)
+      if (cellX + dx < N && cellY + dy < N) grid[(cellY + dy) * N + cellX + dx] = stamp[2];
+    draw(); drawTopDown();
+  } else if (type === 'rail') {
+    for (let x = 0; x < N; x++) grid[cellY * N + x] = 0; // rail clears its row to street/track level
+    placeObject('rail', N * CELL_M / 2, cellY * CELL_M + CELL_M / 2);
+  } else placeObject(type, mx, my);
+}
+// ---- engage + up/down (the whole interaction) ----
+let engaged = null; // {x, y} of the engaged block, or null
+const selEl = document.getElementById('sel');
+function showSel() {
+  if (!engaged) { selEl.textContent = 'Selected block: — · move with arrows / stick, ENTER engages a block'; return; }
+  const fp = buildingId(engaged.x, engaged.y);
+  const h = grid[engaged.y * N + engaged.x];
+  selEl.textContent = h === 0
+    ? `Selected block: ${engaged.x}, ${engaged.y} · street — ↑ raises a 1-wide building`
+    : `Selected block: ${engaged.x}, ${engaged.y} · height ${h} · width ${fp.length} cell${fp.length > 1 ? 's' : ''} — ↑↓ height · ←→ width · Enter/Esc releases`;
+}
+function setHeight(x, y, h) {
+  if (x < 0 || y < 0 || x >= N || y >= N) return;
+  grid[y * N + x] = Math.max(0, Math.min(MAXH, h));
+  draw(); rebuild3D(); showSel();
+}
+function bump(d) { // height applies to the whole footprint, so a building stays one building
+  if (!engaged) return;
+  const h = grid[engaged.y * N + engaged.x] + d;
+  for (const [fx, fy] of (buildingId(engaged.x, engaged.y).length ? buildingId(engaged.x, engaged.y) : [[engaged.x, engaged.y]]))
+    grid[fy * N + fx] = Math.max(0, Math.min(MAXH, h));
+  draw(); rebuild3D(); showSel();
+}
+function widen(d) { // grow: extend footprint one ring at same height · shrink: trim the outer ring
+  if (!engaged) return;
+  const h = grid[engaged.y * N + engaged.x];
+  if (!h) return;
+  const fp = buildingId(engaged.x, engaged.y);
+  const key = (x, y) => y * N + x;
+  const inFp = new Set(fp.map(([x, y]) => key(x, y)));
+  if (d > 0) {
+    for (const [fx, fy] of fp) for (const [nx, ny] of [[fx + 1, fy], [fx - 1, fy], [fx, fy + 1], [fx, fy - 1]])
+      if (nx >= 0 && ny >= 0 && nx < N && ny < N && grid[key(nx, ny)] === 0) grid[key(nx, ny)] = h;
+  } else {
+    if (fp.length <= 1) return;
+    for (const [fx, fy] of fp) { // edge cells: any neighbour outside the footprint
+      const edge = [[fx + 1, fy], [fx - 1, fy], [fx, fy + 1], [fx, fy - 1]].some(([nx, ny]) => !inFp.has(key(nx, ny)));
+      if (edge) grid[key(fx, fy)] = 0;
+    }
+    if (!grid[key(engaged.x, engaged.y)]) { const left = buildingId(engaged.x, engaged.y); }
+    if (!grid[key(engaged.x, engaged.y)]) { // engaged cell was trimmed — re-engage a surviving cell
+      outer: for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (grid[key(x, y)] === h) { engaged = { x, y }; cursor = { x, y }; break outer; }
+    }
+  }
+  draw(); rebuild3D(); showSel();
+}
+document.getElementById('up').onclick = () => bump(1);
+document.getElementById('down').onclick = () => bump(-1);
+document.getElementById('wider').onclick = () => widen(1);
+document.getElementById('narrower').onclick = () => widen(-1);
+function cellFromEvent(e) { const r = cv.getBoundingClientRect(); return { x: Math.floor((e.clientX - r.left) / r.width * N), y: Math.floor((e.clientY - r.top) / r.height * N) }; }
+cv.addEventListener('pointerdown', e => { const c = cellFromEvent(e); cursor = c; engaged = { ...c }; draw(); showSel(); });
+const tdEl = document.getElementById('topdown');
+let dragObj = -1;
+function tdMetres(e) { const r = tdEl.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * N * CELL_M, y: (e.clientY - r.top) / r.height * N * CELL_M }; }
+tdEl.addEventListener('pointerdown', e => {
+  const m = tdMetres(e);
+  const hit = objAt(m.x, m.y);
+  if (e.button === 2) { if (hit >= 0) { objects.splice(hit, 1); selectedObj = -1; draw(); drawTopDown(); } return; }
+  if (hit >= 0) { dragObj = hit; selectedObj = hit; tdEl.setPointerCapture(e.pointerId); draw(); drawTopDown(); }
+});
+tdEl.addEventListener('pointermove', e => { if (dragObj >= 0) { const m = tdMetres(e); objects[dragObj].x = Math.round(m.x); objects[dragObj].y = Math.round(m.y); drawTopDown(); } });
+tdEl.addEventListener('pointerup', () => { dragObj = -1; draw(); });
+tdEl.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('wheel', e => { e.preventDefault(); if (engaged) bump(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  if (e.key === 'Enter') { engaged = engaged ? null : { ...cursor }; draw(); showSel(); e.preventDefault(); }
+  else if (e.key === 'Escape') { engaged = null; draw(); showSel(); }
+  else if (e.key === 'ArrowUp') { if (engaged) bump(1); else { cursor.y = Math.max(0, cursor.y - 1); draw(); } e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { if (engaged) bump(-1); else { cursor.y = Math.min(N - 1, cursor.y + 1); draw(); } e.preventDefault(); }
+  else if ((e.key === 'r' || e.key === 'R') && selectedObj >= 0) { objects[selectedObj].rot = objects[selectedObj].rot ? 0 : 1; draw(); drawTopDown(); }
+  else if (e.key === 'ArrowLeft') { if (engaged) widen(-1); else { cursor.x = Math.max(0, cursor.x - 1); draw(); } e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { if (engaged) widen(1); else { cursor.x = Math.min(N - 1, cursor.x + 1); draw(); } e.preventDefault(); }
+});
+// ---- Xbox controller (Gamepad API) ----
+const status = document.getElementById('status');
+let padState = {};
+setInterval(() => {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const pad = pads && [...pads].find(p => p && p.connected);
+  if (!pad) { status.textContent = 'No controller detected — paint with the mouse, or plug in / wake the Xbox controller.'; cv.classList.remove('pad'); return; }
+  status.textContent = 'Controller live: ' + pad.id.slice(0, 40);
+  cv.classList.add('pad');
+  const b = i => !!(pad.buttons[i] && pad.buttons[i].pressed);
+  const edge = (name, down) => { const was = padState[name]; padState[name] = down; return down && !was; };
+  const sx = pad.axes[0] || 0, sy = pad.axes[1] || 0;
+  let dx = 0, dy = 0;
+  if (edge('l', b(14) || sx < -0.5)) dx = -1;
+  if (edge('r', b(15) || sx > 0.5)) dx = 1;
+  if (edge('u', b(12) || sy < -0.5)) dy = -1;
+  if (edge('d', b(13) || sy > 0.5)) dy = 1;
+  if ((dx || dy) && !engaged) { cursor.x = Math.max(0, Math.min(N - 1, cursor.x + dx)); cursor.y = Math.max(0, Math.min(N - 1, cursor.y + dy)); draw(); }
+  if (edge('A', b(0))) { if (!engaged) { engaged = { ...cursor }; draw(); showSel(); } else bump(1); } // A: engage, then taller
+  if (edge('B', b(1))) { if (engaged) bump(-1); }    // B: shorter while engaged
+  if (edge('LB', b(4))) widen(-1);                  // LB: narrower
+  if (edge('RB', b(5))) widen(1);                   // RB: wider
+  if (edge('X', b(2))) { engaged = null; draw(); showSel(); } // X: release
+  if (edge('Y', b(3))) doExport();                  // Y: export
+}, 90);
+// ---- io ----
+function cityJSON() { return JSON.stringify({ app: 'kumsenye-city', version: 2, gridSize: N, maxHeight: MAXH, cellMeters: 12, heights: grid, objects }, null, 1); }
+function doExport() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([cityJSON()], { type: 'application/json' }));
+  a.download = 'city.json'; a.click(); URL.revokeObjectURL(a.href);
+}
+document.getElementById('export').onclick = doExport;
+document.getElementById('clear').onclick = () => { grid.fill(0); objects = []; selectedObj = -1; draw(); rebuild3D(); };
+document.getElementById('import').onclick = () => document.getElementById('file').click();
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => { const j = JSON.parse(t); if (j.app === 'kumsenye-city' && j.heights.length === N * N) { grid = j.heights; objects = j.objects || []; selectedObj = -1; draw(); rebuild3D(); } });
+};
+draw(); rebuild3D();
+window.__cityBuilder = { getGrid: () => grid, setHeight, engage: c => { cursor = c; engaged = {...c}; draw(); showSel(); }, getEngaged: () => engaged, widen, dropPlace, getObjects: () => objects, placeObject };
+</script>
+</body></html>

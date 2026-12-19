@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Kumsenye — Lotty Stage</title><style>
+  html,body{margin:0;background:#17110c;color:#e8ddcb;font-family:Georgia,serif}
+  #bar{display:flex;gap:10px;align-items:center;padding:10px 14px;flex-wrap:wrap}
+  button{background:#2a2019;color:#e8ddcb;border:1px solid #57432e;border-radius:999px;padding:6px 16px;font-family:Georgia,serif;cursor:pointer}
+  button:hover{border-color:#c8452c;color:#fff}
+  #status{opacity:.75;font-size:13px;letter-spacing:.06em}
+  canvas{display:block;margin:0 auto;border:1px solid #2c2117}
+  input[type=file]{color:#e8ddcb}
+</style></head><body>
+<div id="bar">
+  <b style="letter-spacing:.18em">LOTTY STAGE</b>
+  <label>face rig <input type="file" id="rigFile" accept=".json"></label>
+  <button id="play">play performance</button>
+  <button id="stop">stop</button>
+  <span id="status">loading Lotty…</span>
+</div>
+<canvas id="c" width="800" height="800"></canvas>
+<script type="importmap">{"imports":{"three":"../../vendor/three.module.js","@viggle/splat-engine-three":"../../vendor/splat-engine-three/index.js","@viggle/splat-engine-three/webgpu":"../../vendor/splat-engine-three/webgpu.js","zstddec":"../../vendor/zstddec/zstddec.mjs"}}</script>
+<script type="module" src="./lotty-stage.js"></script>
+</body></html>
