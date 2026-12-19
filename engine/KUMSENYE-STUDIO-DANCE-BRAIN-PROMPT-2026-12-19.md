@@ -172,6 +172,18 @@ hands-free, as a background process the user can watch or walk away from:
   database (rigs + scores + log) as one file that loads in the Timeline
   Room. Seeding while the tab is closed is NOT promised — the panel
   says the tab must stay open.
+- **Background-proofing (so the user can do other things while it
+  mines)**: while a Seed run is active, the app MUST (a) request a
+  Screen Wake Lock (`navigator.wakeLock.request('screen')`) and
+  re-acquire it whenever the tab becomes visible again after a
+  visibility change; (b) play a silent audio keep-alive (a looping
+  near-zero-volume tone via WebAudio) so Chrome classifies the tab as
+  active media and does not freeze or discard it; (c) run the pipeline
+  in chunks that yield to the event loop, so the tab never shows as
+  hung. The run panel shows a "keep-alive: ON" indicator while both
+  are active, and warns once if the Wake Lock request is denied. The
+  honest limit, stated in the panel: the tab must stay OPEN (not
+  closed) — but it can sit behind other tabs and other work.
 
 ### Rules
 
