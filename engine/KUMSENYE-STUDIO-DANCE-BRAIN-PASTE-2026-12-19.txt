@@ -1,0 +1,160 @@
+Build "Kumsenye Behavior Brain": a single-page app that LEARNS human
+behaviors from public videos — dance, drill, falls, fights, weapons
+handling, gesture — and teaches them to the Kumsenye cast. It crawls, grabs,
+tracks, converts, renders, compares, and corrects — a closed training
+loop. Everything runs in the browser; heavy files stay in the app's own
+storage.
+
+### The loop (six stations, one page, status per station)
+
+1. **Crawl** — search the Internet Archive from inside the app
+   (`https://archive.org/advancedsearch.php`, mediatype:movies) with the
+   user's keywords. The app is a BEHAVIOR BRAIN, not just dance: it ships
+   with a behavior-category database, each category carrying its own
+   crawl queries and source types. Default categories:
+   - **Dance**: dance, aerobics, dance instruction, workout, choreography
+   - **Locomotion**: walking, running, marching, sprint, physical training,
+     military drill (drill footage is the cleanest full-body source that
+     exists: one performer, front-on, repetitive)
+   - **Falls & stunts**: pratfall, slapstick, stunt, falling, physical
+     comedy — vintage comedy and public-domain features are the motherlode
+     (solo falls, recoveries, chases, tumbles)
+   - **Action & violence (performance reference)**: stage combat, sword
+     fight, boxing, wrestling, martial arts demonstration, fight scene —
+     the Archive's public-domain features and old instruction reels. This
+     is ACTING reference: how a body throws, takes, and sells a hit
+   - **Weapons handling**: marksmanship training, rifle drill, pistol
+     instruction, military training film — how a trained body holds,
+     raises, aims, and carries (training films show it slow and clean)
+   - **Gestures & everyday**: sign language, conducting, preaching,
+     public speaking, etiquette film, classroom film — hands, posture,
+     emphasis: the dialogue-scene vocabulary
+   - **Sport**: boxing training, gymnastics, calisthenics, track and
+     field, weightlifting instruction
+   Every library entry is tagged with its category, and the compare
+   scores roll up PER CATEGORY — the library view shows which behavior
+   families the rig performs well and which it bends.
+   **Sequences, not just moves**: the database's top level is the ACTION
+   SEQUENCE — chained behaviors that play as one continuous performance
+   (enter → cross → draw → fire → fall; chase → tackle → roll → recover
+   → run off). The app can assemble a sequence from library entries:
+   crossfade at the joins, pelvis path continuous across the chain (each
+   next entry starts where the last one's hips ended — no teleporting),
+   and the compare step can score a whole sequence end-to-end. A
+   sequence whose joins pop or whose hips jump is flagged, not shipped.
+   Goal of the database: coverage — when a scene asks the rig for
+   anything (a dance, a drill, a fall, a fight beat, a full action
+   sequence), a scored, ready entry exists.
+   Show crawl results as a list: title, year, duration, license note,
+   category. Only public-domain / openly licensed items get a "Grab"
+   button — if the license is unclear, the item is listed but cannot
+   be grabbed.
+2. **Grab** — one click downloads the chosen video (smallest adequate
+   file: prefer the archive's `.ia.mp4` derivative), into the app. Let
+   the user set a segment (start second + length, default 20 s). One
+   download at a time; show progress; never parallel-hammer archive.org.
+3. **Track** — run MediaPipe **Pose Landmarker** (33 landmarks, WORLD
+   landmarks on) over the segment at 24 fps. Show the grade immediately:
+   detection %, mean visibility, leg-visibility profile. Below 80%
+   detection the source is REJECTED with the reason shown — the brain
+   does not learn from dirty tracks.
+4. **Convert** — landmarks → joint directions → bone rotations on the
+   shared Kumsenye rig (86 body bones; names from the rig list:
+   pelvis, spine_01…05, neck_01/02, head, clavicle/upperarm/lowerarm/
+   hand L/R, thigh/calf/foot L/R). Aim each bone from its joint toward
+   the child joint in rest-pose space. Output: a dance rig file
+   (`kumsenye-mocap` format: fps 24, per-frame bone rotations in degrees
+   about local axes, applied via `armature.poseModifier`, post-multiply,
+   indices from `rigBoneNames` — NEVER `boneNames`). Waist-up sources
+   (legs low-visibility) convert upper body only — leg bones are simply
+   absent from the rig. NEVER invent leg motion.
+   **THE HIPS RULE (the momentum fix — most important step in this app):**
+   MediaPipe WORLD landmarks are hip-centered — measured fact: across a
+   full dance the world-space pelvis travels 0.00 m, because the format
+   stores every joint relative to the hips. A rig built from world
+   landmarks alone has NO root motion: no weight shift, no bounce, no
+   travel — it dances in a jar and looks dead. So the converter MUST fuse
+   both landmark sets: limb directions and twist from WORLD landmarks,
+   and the pelvis PATH from IMAGE landmarks (hip midpoint in frame,
+   frame by frame; depth estimated from frame-to-frame body scale —
+   torso length in frame vs its median). Smooth the path (5-frame moving
+   average: momentum is smooth, tracker jitter is not) and write it into
+   every frame as the pelvis position (`__pelvisT`, absolute position on
+   the pelvis bone, bind position + path − path[start]). A converted
+   dance whose pelvis travel is ~0 m is a FAILED conversion — the app
+   must report the travel in meters next to every dance and flag
+   anything under 0.1 m on a full-body source as broken.
+   **THE BEND RULE (axis discipline — read before writing any rotation):**
+   NEVER emit a raw swing quaternion (shortest-arc from rest direction to
+   target direction) for a hinge joint. A shortest-arc swing picks its
+   own axis, and on an elbow or knee that axis is usually the WRONG one —
+   the limb bends sideways or twists instead of hinging. Instead:
+   1. **Hinges get ONE fixed axis.** Elbows and knees bend about the
+      limb's lateral axis only (the axis pointing sideways through the
+      joint, perpendicular to the limb and to the body's forward). The
+      bend ANGLE comes from the tracked joint triangle: the angle at the
+      elbow between (shoulder→elbow) and (wrist→elbow); at the knee
+      between (hip→knee) and (ankle→knee). Angle = 180° − that triangle
+      angle. Sign: elbows and knees bend ONE way only — clamp the angle
+      to [0°, 150°] and never emit a negative hinge angle. If the math
+      produces a negative or sideways bend, the axis sign is flipped:
+      negate the axis, not the angle.
+   2. **Determine each hinge axis ONCE, from the rig's own bind pose**
+      (the child's rest offset direction × the bone's rest direction,
+      normalized) — do not recompute it per frame. Per-frame axes are
+      how bends wobble and flip mid-motion.
+   3. **Ball joints (shoulder, hip) get swing + twist, separated.**
+      Swing aims the limb (shortest arc is fine HERE), twist is the
+      rotation about the limb's own long axis, estimated from the next
+      joint down (elbow position relative to the shoulder–wrist plane;
+      knee relative to hip–ankle). Never fold twist into the swing —
+      that is what makes arms corkscrew.
+   4. **Spine bends distribute**: the total lean from the pelvis→chest
+      direction is split across spine_01…spine_05 in fixed shares
+      (10/15/20/25/30%) about the lateral axis for pitch and the
+      vertical axis for yaw — never dumped into one vertebra, which is
+      what makes backs fold like hinges.
+   5. **Self-check before export**: for every frame, recompute the elbow
+      and knee world positions from the converted rotations and compare
+      against the tracked positions. If a hinge joint's error exceeds
+      its neighbors' by 2×, the bend axis for that bone is wrong — flip
+      its sign once, recompute, keep the better. Log any bone whose axis
+      was flipped. A conversion that skips this check is unfinished.
+5. **Perform + render** — the dance plays on a cast member (the six Pinoc
+   vsplats, loaded with `@viggle/splat-engine-three` exactly as the
+   Timeline Room does) on the round stage; capture the performance as
+   frames (canvas capture at 24 fps) for the compare step.
+6. **Compare + train** — run the SAME Pose Landmarker over the rendered
+   frames. Convert both tracks (source and render) to 2D image-space
+   joint positions, root them at the pelvis, scale by shoulder width,
+   and diff per joint per frame. Report: overall error (mean joint
+   distance, in shoulder-widths), the worst 3 joints, the worst 5
+   frames. Then apply ONE correction pass: per-joint gain (start 1.0)
+   adjusted toward reducing that joint's error (bounded 0.5–2.0),
+   re-render, re-compare, and KEEP the better score. Log every round:
+   dance name, source, score before/after, gains. The library lists
+   dances with their scores — a dance is "learned" when its compare
+   score stops improving, and the UI says exactly that, with the number.
+
+### Rules
+
+- Scores are the product. Never call a dance learned without a compare
+  number. Never hide a regression: if a correction round scores worse,
+  the log shows it and the previous gains stay.
+- The compare judges the RENDER against the SOURCE — if the tracker
+  can't see the rendered character (splat too faint/small), the compare
+  reports "render not trackable" instead of a fake score.
+- Keep only the dance rigs, scores, and logs — not a library of
+  downloaded videos. Segments are working material, discarded when the
+  user clears them.
+- One performer sources only for v1: multi-person videos get tracked as
+  "lead performer" (largest/centered pose) and the UI says so.
+
+### What success looks like
+
+Search "aerobics" → grab a public-domain tape → grade: 100% detected →
+convert → Sevan performs it on stage → compare: error 0.21 → correct →
+re-render → 0.16 → library gains a dance named from its source, score
+attached, ready to load in the Timeline Room.
+
+---
