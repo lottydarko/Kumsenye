@@ -1,0 +1,69 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 24: THE BEHAVIOR MODEL VIEWER
+Paste into the SAME Kumsenye Studio project, after Amendment 23.
+Lotty's question, Dec 20, 2026: "where is the damn behavior model
+viewer" — answer: it was never built as its own room. The Behavior
+Brain mines and tracks, the Stage performs the auto reel, but there
+is NO place to pick a learned behavior and WATCH THE MODEL perform
+it, studied, one at a time. Build it.
+
+THE ROOM: "Viewer" — one more room in the nav, beside Behavior Brain.
+PURPOSE: every learned behavior model, watchable. If a behavior is
+in the Library as learned, it can be SEEN here, performed by a model,
+within two clicks of opening the app. No exceptions.
+
+LAYOUT (Amendment 17 rules: spacious, body front and center)
+- CENTER: the model, large, performing the selected behavior on
+  loop. Skeleton overlay toggle on the model itself.
+- LEFT RAIL: the behavior list, organized by the 7 categories
+  (Dance / Locomotion / Falls & stunts / Action & violence /
+  Weapons handling / Gestures & everyday / Sport), each entry
+  named in plain words with its trusted seconds and its
+  PRESERVATION line (Amendment 21). Entries without a measured
+  preservation line are marked UNMEASURED and sort last.
+- RIGHT STRIP: the evidence for what's playing — source film name,
+  the source VIDEO playing in sync beside the model (Stream & Scan
+  playback, Amendment 14), detection %, audit verdict, rig verdict
+  for the performing model, and which brain produced it
+  (converter / DarkoNet + version).
+- BOTTOM: one scrubber that scrubs MODEL AND SOURCE VIDEO TOGETHER,
+  frame-locked, so any moment can be compared exactly.
+
+BEHAVIOR
+- Opening the Viewer starts it playing — the top behavior in the
+  list, automatically (Amendment 18: no dead screens).
+- Switching behavior is ONE click in the rail; the model, the
+  source video, and the evidence strip change together.
+- Cast switcher on the stage: the same behavior performed by any
+  cast member whose rig passes (Amendment 17 rig check; Amendment
+  23 render-space rules for face work). A member who can't perform
+  it is shown greyed WITH the reason, never silently absent.
+- Compare toggle: source skeleton and model skeleton overlaid in
+  the same frame at the same instant — the Frame Lab eye, built in.
+- Keyboard: arrows move through the behavior list. This room is
+  for reviewing fast, at a glance, while doing other work.
+
+HONESTY RULES
+- The Viewer shows ONLY what exists: a behavior with no trusted
+  clip does not appear as a ghost entry. An empty category shows
+  its real count: 0, with the crawl status for that category.
+- If a behavior's model performance and its source video disagree
+  (the compare shows drift), the entry carries its measured
+  numbers — the Viewer never rounds a mediocre performance up
+  into looking learned.
+- Provisional and reference-only material (per the feed-pack
+  rulings) appears in a separate, clearly labeled shelf —
+  never mixed into the learned list.
+
+Builder's Notes
+- This is a VIEWER: it builds no new tracking, conversion, or
+  training. It surfaces what the existing stations already made,
+  using the existing library data, tracks, and video files.
+- Frozen, do not touch: Amendments 14–23, all gates, the tooth
+  canon, GAIN 2.0.
+- Proof it works: (1) open the Viewer — a model is performing
+  within seconds, source video synced beside it; (2) click three
+  different behaviors — model, source, and evidence change
+  together each time; (3) scrub to the middle of a clip — model
+  and source show the same instant; (4) the walking clip from
+  ForHealt1941 (feed pack 03) playing here, with its 97.5%
+  detection and preservation line on the strip.
