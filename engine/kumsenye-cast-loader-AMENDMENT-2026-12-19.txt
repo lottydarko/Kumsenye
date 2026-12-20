@@ -1,3 +1,5 @@
+SUPERSEDED (Dec 19, 2026): this amendment is folded into engine/kumsenye-MASTER-AMENDMENT-2026-12-19.txt — the ONE current paste. Do not paste this file; paste the master instead.
+
 AMENDMENT — host the Cast Loader inside the app. Change nothing else.
 
 Why: if the cast loader page lives INSIDE the app (same origin), storing

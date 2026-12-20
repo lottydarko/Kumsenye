@@ -1,0 +1,554 @@
+KUMSENYE — MASTER AMENDMENT (Dec 19, 2026)
+ONE paste. This file brings the whole app current.
+
+THE WORLD OF IT
+Kumsenye is a working animation studio in a box: it crawls the public
+film archive for reference performances, pulls them in, tracks a real
+body off flat video with one camera, converts the track onto our cast,
+audits every frame for lies, calibrates itself against the source
+footage until the numbers stop improving, and performs the result on
+stage. This amendment is the studio catching up with everything
+designed in one night: a Grab that finally works, the cast walking in
+through the front door, faces that can be cast like actors, a Frame
+Lab that measures accuracy instead of claiming it, a slot for the
+DarkoNet neural corrector, and a Pose Brain that reads what a body is
+actually doing.
+
+BUILDER'S NOTES — READ BEFORE BUILDING
+- This ONE file supersedes all five earlier amendment files:
+    kumsenye-grab-fix-AMENDMENT-2026-12-19.txt
+    kumsenye-cast-loader-AMENDMENT-2026-12-19.txt
+    kumsenye-installer-bridge-AMENDMENT-2026-12-19.txt
+    kumsenye-face-swap-AMENDMENT-2026-12-19.txt
+    kumsenye-frame-lab-AMENDMENT-2026-12-19.txt
+  Do NOT paste any of them after this one. Where an earlier paste
+  differs from this file, this file wins — Section 0 in particular
+  REPLACES the old grab-fix wholesale (see its note).
+- Apply the sections IN ORDER, 0 through 6. Later sections build on
+  the pipeline shape the earlier ones establish.
+- Each folded-in section keeps its own "change nothing else" scope
+  line. Read it as: within that section, build exactly that — it does
+  not cancel the other sections.
+- Every threshold and number in the folded sections is exact and
+  load-bearing (0.5 SW, 0.04 SW, gains [0.5, 2.0], 6 rounds, 175 deg,
+  and the rest). Do not round, tune, or "improve" them.
+- Sections 5 and 6 are deliberately short: their full specs live in
+  the project repo at engine/DARKONET-SPEC-2026-12-19.md and
+  engine/POSE-BRAIN-SPEC-2026-12-19.md. Build what the short section
+  says; the long spec is reference, not a second paste.
+
+====================================================================
+SECTION 0 — GRAB FIX (replaces the old grab-fix amendment ENTIRELY)
+====================================================================
+
+Why Grab never works — root cause, verified Dec 19, 2026 by direct
+header checks. Do not re-diagnose:
+
+The app downloads media from https://archive.org/download/<id>/<file>.
+That endpoint answers with a 302 redirect to a mirror host
+(dn*.us.archive.org). The archive.org/download 302 response itself
+carries "Access-Control-Allow-Origin: *", but a browser does NOT
+honor a redirect response's CORS header for the final cross-origin
+fetch — the FINAL response needs the header, and the mirror hosts
+send NO Access-Control-Allow-Origin header at all. Verified on a
+real file: SpeechFu1950_512kb.mp4 served from
+https://dn800202.us.archive.org/0/items/SpeechFu1950/SpeechFu1950_512kb.mp4
+returns HTTP 200 with no CORS header. So every browser fetch of media
+bytes dies with "Failed to fetch", while the same URL works fine in
+curl and in the address bar. License check and crawl were never
+broken — only the media-byte route is.
+
+NOTE ON THE OLD AMENDMENT: the earlier grab-fix amendment routed
+downloads through a backend endpoint (/api/ia/<id>/<file>) on the
+assumption the app runs its own backend server. Studio apps have no
+such backend — that route never existed. If a previous paste created
+any /api/ia/ code path, stub, or fetch route, REMOVE it. This
+section replaces that amendment completely; the fix below is purely
+client-side, no backend.
+
+THE FIX:
+
+1. Keep fetching item metadata from https://archive.org/metadata/<id>
+   exactly as today — archive.org's own API sends proper CORS
+   headers, so metadata JSON is fine as-is. Only MEDIA BYTES change
+   route.
+
+2. From the metadata response the app already parses, take the item's
+   real file host: the "server" field and the "dir" field (e.g.
+   server "dn800202.us.archive.org", dir "/0/items/SpeechFu1950").
+   Build the DIRECT mirror URL:
+       https://<server><dir>/<filename>
+   using the same file choice as today (smallest adequate .mp4,
+   preferring "<identifier>.ia.mp4" when present).
+
+3. Fetch the media bytes through a public CORS relay, which adds
+   "Access-Control-Allow-Origin: *" to the response:
+     PRIMARY:  https://corsproxy.io/?url=<urlencoded direct mirror URL>
+   - Encode the target URL exactly ONCE (encodeURIComponent of the
+     full direct mirror URL). Double-encoding breaks the relay.
+   - Use the relay ONLY for public-domain Archive media bytes — the
+     same files that already passed the license filter. Nothing else
+     goes through any relay: no metadata, no user data, no app
+     traffic.
+
+4. FALLBACK: if the primary relay errors (network failure or
+   non-2xx), retry the same bytes once through:
+     https://api.allorigins.win/raw?url=<urlencoded direct mirror URL>
+   (same single-encoding rule).
+
+5. ERROR HONESTY: if BOTH relays fail, mark the item FAILED and show
+   the actual relay error in the Grab/Seed log (which relay, HTTP
+   status or error message). The bare text "Failed to fetch" must
+   never appear as a grab failure reason again — the panel says what
+   actually failed.
+
+6. UNCHANGED, do not touch: the license check before grab, the
+   single-download mutex (one item at a time), segment selection,
+   Seed caps and logging, all stations.
+
+Success test: grab "Duck and Cover" (identifier DuckandC1951) — the
+media bytes arrive via the relay route and the item reaches the
+Track station. Then run Seed: the previously failed items (Spot
+News, Boys Beware, Design for Dreaming) seed, or fail with the real
+relay error named in the log — never "Failed to fetch".
+
+====================================================================
+SECTION 1 — CAST LOADER (folded in full from
+kumsenye-cast-loader-AMENDMENT-2026-12-19.txt)
+====================================================================
+
+AMENDMENT — host the Cast Loader inside the app. Change nothing else.
+
+Why: if the cast loader page lives INSIDE the app (same origin), storing
+the cast is direct — no installer .exe, no local server, no bridge. The
+friend just opens a page in Chrome, signed into the shared app, and the
+cast lands in the app's own storage. The .exe route stays as a fallback
+for offline/local use; this becomes the main route.
+
+Build:
+
+1. Add a static page to the app at /cast-loader.html — Muse supplies
+   the file (cast-loader.html, already written and tested against the
+   app's real storage schema: IndexedDB "kumsenye_stage_assets_v1",
+   stores "vsplats"/"idle", keys = cast ids). Serve it as a static
+   asset exactly as provided; do not rewrite its storage code.
+
+2. The page takes the cast files' location from a query parameter:
+   ?cast=<base URL of a folder containing the 7 files>
+   (lotty/sevan/paris/belly/bradley/bank-teller .vsplat +
+   standing-idle.glb). If no parameter is given, it defaults to the
+   relative path "cast/" — so also support a /cast/ folder in the app
+   itself if the files are ever hosted with the app.
+
+3. Add a nav entry or button in the app: "Load Cast" → opens
+   /cast-loader.html. The page already detects whether it is running
+   in-app (direct store) vs on the installer (staging) and labels
+   itself honestly.
+
+4. Nothing else changes: the loader writes through the same
+   {name, buffer} record shape loadAllStageAssets() reads, so after
+   loading, a normal app restart shows the full cast on stage.
+
+Success test: on a fresh browser profile, open the shared app, click
+Load Cast, paste/keep the cast URL, run it — all 7 files report ✓,
+then reload the app: Lotty + the Formation five are on stage with zero
+file picking and zero downloads outside the browser.
+
+====================================================================
+SECTION 2 — INSTALLER BRIDGE (folded in full from
+kumsenye-installer-bridge-AMENDMENT-2026-12-19.txt)
+====================================================================
+
+AMENDMENT — add the "Installer Bridge" to the app. Change nothing else.
+
+Why: the cast preload page runs on the installer's local server
+(http://127.0.0.1:8077), but browser storage is per-origin — the app
+cannot read what the preload stored there. The app must pull the cast
+in itself, from the local installer server, the first time it opens on
+a new machine. The installer server already sends
+Access-Control-Allow-Origin: * and answers on 127.0.0.1, localhost,
+and [::1].
+
+Add this to the app (App startup, next to the existing
+loadAllStageAssets() call):
+
+1. After loadAllStageAssets() resolves, check whether any SEED_CAST
+   vsplat is missing from the loaded set.
+2. If all are present, do nothing (normal path, no network calls).
+3. If some are missing, probe the installer bridge:
+   GET http://127.0.0.1:8077/assets/<file> for each missing cast file,
+   using the SAME filename matching the ingest path already uses
+   (cast id appears in the filename; the idle clip is standing-idle.glb):
+     lotty.vsplat, sevan.vsplat, paris.vsplat, belly.vsplat,
+     bradley.vsplat, bank-teller.vsplat, standing-idle.glb
+4. For each file that comes back (HTTP 200), save it through the
+   existing saveStageVSplat(castId, asset) / saveStageIdle(asset)
+   functions and merge it into the shared stage state exactly like a
+   manual ingest — then show the existing "Saved stage assets" notice
+   naming what arrived.
+5. If the probe fails (server not running, 404, network error), stay
+   completely silent — no error banner, no console spam beyond one
+   debug line. The manual file-ingest path remains the fallback.
+6. Probe at most once per app load, and only for missing cast. Never
+   overwrite a vsplat that is already stored.
+
+Success test: on a fresh browser profile with the installer .exe
+running, open the app — within a few seconds the whole cast (Lotty +
+Formation five + idle) is on stage with zero file picking. With the
+installer closed, the app behaves exactly as it does today.
+
+====================================================================
+SECTION 3 — FACE CAST (folded in full from
+kumsenye-face-swap-AMENDMENT-2026-12-19.txt)
+====================================================================
+
+AMENDMENT — add "Face Cast" to the Mesh Generator. Change nothing else.
+
+Feature: after a character mesh is generated/imported, the user can put a
+DIFFERENT actor's face on it — the face becomes the performer while the
+body, proportions, and skeleton stay the imported character's.
+
+How it works in the app:
+
+1. In the Mesh Generator, once a character is loaded (generated or
+   imported GLB), show a "Face Cast" panel with two slots:
+   - BODY: the current character (locked once loaded)
+   - FACE: "Use own face" (default) or "Cast a different face…"
+2. Casting a face accepts either:
+   - a photo (front, neutral, plain background — same guidance as the
+     generator), run through the same Hunyuan3D-2.1 route, or
+   - an existing head from the library (the premade heads: ARKit
+     characters, Hunyuan busts, imported heads).
+3. The cast face is fitted onto the body's head: align by the measured
+   landmarks (eye line, nose base, jaw pivot, head width), scale to the
+   body's head, and blend the neck seam (position + a short vertex blend
+   band at the join — no floating heads, no visible gap; if the fit
+   cannot close the seam, the app says so instead of shipping a gap).
+4. The PERFORMANCE rig comes from the FACE, not the body: the cast
+   face's 52 ARKit morphs (or its vsplat-style channel map) are what the
+   Timeline Room drives, exported in the character's channel JSON with a
+   "faceSource" field naming where the face came from. Body animation
+   (skeleton, body clips, mocap body) is unchanged.
+5. Preview: the stage shows the character WITH the cast face, and the
+   existing "Test face" sliders (jawOpen / mouthWide / browRaise /
+   blink) drive the CAST face — the user sees the new actor perform
+   before exporting.
+6. Export stays one GLB + one channel JSON; the GLB metadata records
+   body source and face source separately, so the library always knows
+   which actor's face is on which body.
+
+Rules:
+- Casting is explicit and visible: the UI always labels whose face is on
+  the body. Never silently swap a face.
+- One face per character export. Re-casting replaces, it does not stack.
+- If the face source has no performance morphs (a raw photo-derived bust
+  before rigging), run the generator's morph-derivation step on it
+  first — a cast face that cannot open its jaw is not a cast face, and
+  the app must say so rather than export it dead.
+
+====================================================================
+SECTION 4 — FRAME LAB (folded in full from
+kumsenye-frame-lab-AMENDMENT-2026-12-19.txt — all eight
+sections a-h, unabridged)
+====================================================================
+
+AMENDMENT — add the "Frame Lab" to the Behavior Brain: frame-by-frame
+visual comparison, posture analysis, an auto-calibration loop, a hand &
+arm precision pass, the accuracy stack, the arm-bend fix, and an
+internal audit of questionable frames. Build ONLY on the functions that
+already exist — compareSourceAndRenderTracks and computeNextGains in
+src/lib/danceCompare.ts, applyGainsToMocapRig, convertFramesWithBendRule
+in src/lib/bendSolver.ts, the round log (TrainingRoundLog /
+SavedDanceEntry.rounds + the danceBrainStore logs store). Change
+nothing else.
+
+Why (Lotty's north star): this tool exists to make Kumsenye's capture
+the most accurate camera-only pipeline we can MEASURE. Every layer
+below must earn its place on the benchmark (f.6) or be removed — a
+layer that does not move the compare score is dropped by the
+calibration loop's own keep-if-improves rule. No claimed accuracy that
+isn't a computed number.
+
+(a) FRAME COMPARISON VIEW
+1. A Frame Lab panel in the Behavior Brain: source video frame and
+   rendered-character frame side by side, frame-locked at 24 fps —
+   scrubbing either view moves both to the same frame index.
+2. Skeleton overlay drawn on BOTH frames: source Pose landmarks on the
+   source frame, render Pose landmarks on the render frame.
+3. Per-frame error readout under the pair, in shoulder-widths (SW),
+   taken from the current CompareReport.perFrame — plus the report's
+   overallError as the headline number.
+4. The worst-frames list (report.worstFrames, top 5) is clickable:
+   clicking an entry jumps BOTH views to that frame.
+5. A per-joint error heat strip runs across the timeline: one row per
+   compared joint (report.perJoint), cell intensity = that joint's
+   error at that frame, so "which joints fail, when" is visible at a
+   glance. Hands get their own row band (e.4) and the audit gets its
+   own row (h.3).
+
+(b) POSTURE ANALYSIS PANEL
+Per frame, read from the comparison data (computed, never eyeballed):
+1. Pelvis height + travel: from computeFusedPelvisPath (already in
+   danceCompare.ts) — show travel in meters; a full-body clip under
+   0.1 m stays flagged pelvisPathBroken, as today.
+2. Spine lean distribution: the spine_01..05 shares the Bend Rule
+   already applies (10/15/20/25/30%), shown per frame.
+3. TWIST with a confidence flag: twist = angle between the
+   shoulder line and the hip line (image landmarks). Jitter = mean
+   absolute frame-to-frame twist change over a 12-frame (0.5 s)
+   window. When jitter exceeds 6 deg/frame, mark the segment
+   "twist: low confidence" in the panel, and EXCLUDE those frames'
+   twist-derived signal from calibration (the visual compare still
+   shows them). Twist is a known-noisy channel; low-confidence twist
+   never steers gains.
+4. OCCLUSION SUSPICION flag: a joint that was "detected"
+   (visibility >= 0.32) but whose frame error exceeds 2.5x the mean
+   error of its two chain neighbors in the same frame is flagged
+   "occlusion suspected" — likely an invented position. Flagged
+   samples are excluded from the calibration round's per-joint stats.
+
+(c) AUTO-CALIBRATION LOOP ("Calibrate" button on a scored dance)
+Runs computeNextGains in ROUNDS, replacing the single-pass training:
+1. Round = apply gains (applyGainsToMocapRig) -> re-render -> re-track
+   -> re-compare (compareSourceAndRenderTracks).
+2. Keep the new gains ONLY if overallError improves by >= 0.5%.
+   Otherwise reject them, keep the previous gains, and stop.
+3. Stop when a round's improvement is < 1%, or after 6 rounds,
+   whichever comes first.
+4. Log EVERY round as a TrainingRoundLog (round, scoreBefore,
+   scoreAfter, delta, kept, gains, worstJoints) into the entry's
+   rounds[] and the danceBrainStore logs store — same records the
+   Train station already writes.
+5. REFERENCE-ONLY rule: if no round ever improved on the initial
+   score, or the final overallError is still > 0.12 SW, the entry is
+   stored REFERENCE-ONLY: status never advances to "learned",
+   learnedReason states the final error and why, and the Perform
+   station lists it under Reference, not as a performable dance.
+   A bad conversion is never silently shipped as learned.
+
+(d) HONESTY RULES
+Every number the Frame Lab shows comes out of the compare functions.
+No score is displayed that was not computed. Statuses that block a
+clip (render-untrackable, reference-only, twist low confidence,
+hand pose-only, audit unrecoverable) always show their reason text.
+
+(e) HAND & ARM PRECISION PASS
+Pose gives one point per hand — no fingers, no grip. Add hands:
+1. Run MediaPipe HAND Landmarker (21 landmarks per hand) on the SAME
+   feed, alongside Pose Landmarker in the Track station, as a third
+   vendored model file (hand_landmarker.task, same pattern as
+   face_landmarker.task / pose_landmarker.task). No new service.
+2. MERGE RULE: where Hand Landmarker has a hand, its wrist + finger
+   joints OVERRIDE the Pose hand points for that side. Where it is
+   absent (out of frame / occluded), fall back to Pose points and
+   flag those frames "hand: pose-only" in the posture panel. The two
+   sources are never silently mixed inside one frame.
+3. CONVERSION: the Pinoc rig's finger bones — per side:
+   index/middle/ring/pinky _metacarpal + _01/_02/_03, thumb_01/02/03
+   — are driven from the hand landmarks. Finger curl per joint =
+   triangle angle at that joint (MCP/PIP/DIP), the Bend Rule's
+   triangle-angle method, fixed hinge axis per joint — never raw
+   quaternions on a hinge. Curl clamped to [0 deg, 110 deg] per
+   joint. Hand orientation from the palm plane (normal of the
+   wrist / index-MCP / pinky-MCP triangle) drives the hand bone.
+4. COMPARISON: hands get their own per-joint error entries — wrist +
+   5 fingertips (hand landmarks 0, 4, 8, 12, 16, 20) per side, in the
+   same pelvis-rooted, shoulder-width-normalized space — merged into
+   worstJoints when they earn it, and shown as a distinct HAND band
+   in the heat strip, separate from body rows.
+5. CALIBRATION: four reserved gain keys join the gains record —
+   hand_scale_l, hand_scale_r (hand size/reach per side) and
+   finger_curl_l, finger_curl_r (curl amount per side) — same
+   [0.5, 2.0] bounds, same keep-if-improves loop as (c). A grip that
+   systematically under-curls gets corrected by the loop.
+6. COMPLEXITY GUARD: if Hand Landmarker detects a hand in < 50% of
+   a segment's frames, the segment keeps pose-only hands end to end
+   and the panel says so ("hands: pose-only — hand tracking under
+   50%"), same honesty pattern as twist confidence.
+
+(f) ACCURACY STACK — the layers past single-pass MediaPipe
+Engineering layers on our own pipeline, all free/local/in-browser.
+Each one is measured by the Frame Lab; see (f.6).
+1. ENSEMBLE TRACKING: run a SECOND independent pose estimator on the
+   same frames — MoveNet Thunder via TFJS, or RTMPose via ONNX
+   Runtime Web (interchangeable slot, one vendored model). Where the
+   two estimators' joint positions agree within 0.05 SW, confidence
+   is high. Where they disagree by more, take the estimate closer to
+   the physics-plausible position (constant-velocity prediction from
+   the previous 2 frames) and flag the joint "contested" for that
+   frame in the posture panel. The disagreement map feeds the audit
+   (h.1).
+2. TEMPORAL SOLVER (offline pass; realtime tracking is the draft,
+   the offline solve is the master): after capture, re-solve the
+   whole clip with future frames visible — bidirectional smoothing
+   (forward + backward passes averaged), then a Savitzky-Golay stage
+   (window 5, polynomial 2) or One Euro equivalent. Human-limit caps
+   kill tracker teleports: joint velocity cap 6 SW/s, acceleration
+   cap 60 SW/s^2; anything above is solver input error, not motion.
+3. PHYSICS FLOOR & CONTACT: estimate the ground plane from ankle
+   heights in the clip's calmest 10% of frames (lowest ankle
+   velocity). Contact = ankle within 0.05 SW of the floor AND ankle
+   speed < 0.05 SW/s: the foot is planted and locked (no drift).
+   Floor penetration depth and foot-skate (a planted foot's
+   horizontal drift) become SCORED error terms in the compare —
+   numbers the free tools don't expose.
+4. BIOMECHANICAL LIMITS in the converter: bone lengths LOCKED to
+   the performer's measured skeleton (median length per bone over
+   the clip) — landmarks are projected onto the fixed bone lengths
+   before conversion, so a bone can never change length between
+   frames. Per-bone length variance becomes a scored error term.
+   Range-of-motion clamps (the Bend Rule's knee/elbow [0, 150 deg]
+   extended): shoulder flexion [-60, 170], shoulder abduction
+   [-30, 150], hip flexion [-30, 120], hip abduction [-20, 60],
+   neck [-40, 40], total spine lean [-25, 50] with the existing
+   10/15/20/25/30 distribution across spine_01..05.
+5. MULTI-PASS SELF-CONSISTENCY: the render -> re-track -> compare
+   loop always runs the OFFLINE-SOLVED track, and each calibration
+   round re-solves after the gain change. The stored rig carries its
+   full accuracy report: overallError (SW), foot-skate (SW),
+   bone-length variance (%), % contested frames, audit summary (h.3).
+   The library entry IS its measurement.
+6. BENCHMARK MODE: the fixed test clip — the 1986 aerobics segment
+   (479/480 frames detected) already in test-media — is the standing
+   benchmark. Every pipeline change re-runs it; the panel shows
+   before/after overallError on that same material. Honesty anchor:
+   RADiCAL's published reference is 98 mm MPJPE on simple movement —
+   our numbers are shoulder-width units from our own compare and are
+   stated as such, never converted into millimeter claims.
+
+(g) ARM BEND FIX — the elbow is validated, not assumed
+The Bend Rule's hinge self-check runs once per clip and only flips
+an axis that is worse than its neighbors — a systematically wrong
+elbow, consistent with its neighbors, passes forever. Fix:
+1. PER-FRAME ELBOW VALIDATION: for every frame, forward-kinematics
+   the converted elbow + wrist positions and compare against the
+   tracked wrist position (SW units, same as danceCompare). The
+   compare's 0.04 SW floor is where a joint's signal stops being
+   trusted; double it is clearly broken, not noise — so frames with
+   elbow-chain error > 0.08 SW are flagged "elbow suspect" per side
+   in the posture panel and excluded from calibration samples.
+2. SHOULDER-REFERENCE AXIS CHECK: per clip segment, verify the
+   elbow hinge-axis sign against the TRACKED landmarks' own
+   shoulder->elbow->wrist triangle: the tracked triangle's normal is
+   ground truth for which way the elbow bends (forearm on the wrong
+   side of the upper-arm line = flipped). If converted bend
+   direction disagrees with the tracked triangle on > 20% of the
+   segment's frames, flip the axis FOR THAT SEGMENT, re-run the
+   segment, and log the flip with its frame range and reason.
+3. HYPEREXTENSION GUARD: where the tracked triangle is near-straight
+   (angle >= 175 deg), the arm IS straight — the converted hinge
+   angle on those frames is clamped to <= 5 deg regardless of solver
+   output. No elbow popping past straight.
+4. All three checks report per frame/side into the audit (h):
+   pass, flipped, or suspect. No silent corrections — every flip is
+   logged with frame range and reason, visible in the UI.
+
+(h) INTERNAL AUDIT OF QUESTIONABLE FRAMES
+A new AUDIT stage sits between Convert and Perform. Automatic, on
+every conversion including Seed-run items — no path ships an
+unaudited rig.
+1. A frame is QUESTIONABLE if ANY of: any joint visibility < 0.5;
+   ensemble disagreement > 0.05 SW (f.1); elbow suspect (g.1);
+   twist low-confidence (b.3); foot below the floor plane
+   (penetration > 0) or planted-foot skate > 0.05 SW over a contact
+   (f.3); bone-length deviation > 2% from the locked skeleton (f.4);
+   joint acceleration above the 60 SW/s^2 cap (f.2).
+2. AUDIT ACTION per questionable frame, in order:
+   (i) re-solve the frame with the temporal solver using +/-12
+       frames of context (0.5 s each way at 24 fps);
+   (ii) if still questionable, replace it by interpolation between
+       the nearest clean frames on each side (angle slerp on joint
+       rotations, linear on the pelvis path) and mark it
+       REPAIRED-BY-INTERPOLATION;
+   (iii) a RUN of > 12 consecutive questionable frames (0.5 s) is
+       NOT interpolated across: mark the run UNRECOVERABLE, exclude
+       it from the performable rig, keep it in the stored entry as a
+       flagged gap, and the sequence builder treats it as a CUT
+       POINT — never a blend across it.
+3. AUDIT REPORT: every stored entry carries its audit — total
+   frames, % clean, % repaired, % unrecoverable, and the audit list
+   (frame ranges + reason codes). The heat strip shows audit flags
+   as their own row. A clip with > 10% unrecoverable frames cannot
+   be "learned": REFERENCE-ONLY with the audit attached (same rule
+   as c.5).
+
+Success test: open the 1986 aerobics benchmark in the Frame Lab —
+scrubbing shows both frames locked with skeletons; the heat strip
+names the worst joints; Calibrate runs logged rounds that keep only
+improving gains; the stored entry shows its accuracy report and
+audit summary. Then open a clip with a flipped elbow segment: the
+axis check flips it, the flip is in the log with its frame range,
+and the elbow-suspect flags clear on re-run.
+
+====================================================================
+SECTION 5 — DARKONET SLOT (learned converter; full spec in repo)
+====================================================================
+
+Full spec: engine/DARKONET-SPEC-2026-12-19.md in the project repo.
+This section is ONLY the app-side integration — a model loader slot
+plus shadow scoring. No training happens in the app.
+
+Context: a first DarkoNet v0 model exists — trained Dec 19, 2026 on
+the data factory's audited pairs and exported as ONNX. It is a v0
+proof, not production. The slot below is how any DarkoNet version,
+v0 included, earns its way in.
+
+Build:
+1. The pipeline's converter step becomes an explicit SLOT:
+   Track -> [converter] -> Audit -> Calibrate -> Perform.
+   The hand-written converter (convertFramesWithBendRule) is the
+   default occupant and stays available permanently as the fallback.
+2. The library accepts an optional ONNX model file (a "darkonet"
+   model entry, loaded via ONNX Runtime Web). When present, the
+   network can run as a converter CANDIDATE.
+3. SHADOW MODE: the candidate converts the standing benchmark clip
+   (the 1986 aerobics segment, Frame Lab f.6) alongside the
+   hand-written converter, and the Frame Lab compare scores BOTH.
+   Until it wins, the network's output is used for scoring only —
+   never performed, never stored as a conversion.
+4. The network may be SELECTED as the converter only when its
+   benchmark compare score beats the hand-written converter's score
+   on the same material. Selection is per model version, and the UI
+   shows both scores — never a silent swap.
+5. HARD RULES, no exceptions:
+   - The biomechanical projection (bone-length lock + range-of-
+     motion clamps, Frame Lab f.4) always applies AFTER any
+     converter, learned or hand-written. A converter can never put
+     an impossible body into the rig.
+   - The Audit (Frame Lab h) runs on network output exactly as on
+     any other conversion. The network is NOT exempt from audit.
+   - Calibration (Frame Lab c) still runs after conversion; its
+     gains fine-tune network output the same as converter output.
+
+====================================================================
+SECTION 6 — POSE BRAIN (interpretation, recognition, predictor)
+====================================================================
+
+Full spec: engine/POSE-BRAIN-SPEC-2026-12-19.md in the project repo.
+Build only what this section says.
+
+1. INTERPRETATION PASS: after the Audit stage, an Interpretation
+   pass runs over each entry's AUDIT-PASSED rig (never over a raw
+   track) and labels it with pose prototypes and pose segments
+   (state runs with frame ranges), computed by the descriptor layer
+   the spec defines.
+2. RECOGNITION: each entry is labeled with a behavior category +
+   action sub-label + confidence + the evidence features that
+   fired, mapped onto the app's existing 7 behavior categories.
+   Category, sub-label, confidence, and evidence are shown ON the
+   library entry. A recognition with no evidence does not display.
+3. PREDICTOR AS PRIOR: the predictor supplies a MARKED prior to the
+   audit's re-solve step (Frame Lab h.2.i) — predicted frames are
+   labeled as predicted wherever they appear. Per the spec's
+   MEASURED result, blind interpolation still wins wherever a
+   future clean frame exists, so the predictor does NOT replace
+   interpolation there. The predictor's earned jobs are live-capture
+   lookahead and clip-tail gaps — the end of a clip, where no future
+   frame exists to interpolate from.
+
+====================================================================
+END OF MASTER AMENDMENT
+====================================================================
+If anything in a later section appears to contradict an earlier one,
+build the earlier section as written and flag the contradiction in
+the build summary — do not silently pick one.

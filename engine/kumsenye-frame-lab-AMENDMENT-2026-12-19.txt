@@ -1,3 +1,5 @@
+SUPERSEDED (Dec 19, 2026): this amendment is folded into engine/kumsenye-MASTER-AMENDMENT-2026-12-19.txt — the ONE current paste. Do not paste this file; paste the master instead.
+
 AMENDMENT — add the "Frame Lab" to the Behavior Brain: frame-by-frame
 visual comparison, posture analysis, an auto-calibration loop, a hand &
 arm precision pass, the accuracy stack, the arm-bend fix, and an

@@ -1,3 +1,5 @@
+SUPERSEDED (Dec 19, 2026): this amendment is folded into engine/kumsenye-MASTER-AMENDMENT-2026-12-19.txt — the ONE current paste. Do not paste this file; paste the master instead.
+
 AMENDMENT — add the "Installer Bridge" to the app. Change nothing else.
 
 Why: the cast preload page runs on the installer's local server
