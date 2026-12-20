@@ -1,0 +1,227 @@
+AMENDMENT — add the "Frame Lab" to the Behavior Brain: frame-by-frame
+visual comparison, posture analysis, an auto-calibration loop, a hand &
+arm precision pass, the accuracy stack, the arm-bend fix, and an
+internal audit of questionable frames. Build ONLY on the functions that
+already exist — compareSourceAndRenderTracks and computeNextGains in
+src/lib/danceCompare.ts, applyGainsToMocapRig, convertFramesWithBendRule
+in src/lib/bendSolver.ts, the round log (TrainingRoundLog /
+SavedDanceEntry.rounds + the danceBrainStore logs store). Change
+nothing else.
+
+Why (Lotty's north star): this tool exists to make Kumsenye's capture
+the most accurate camera-only pipeline we can MEASURE. Every layer
+below must earn its place on the benchmark (f.6) or be removed — a
+layer that does not move the compare score is dropped by the
+calibration loop's own keep-if-improves rule. No claimed accuracy that
+isn't a computed number.
+
+(a) FRAME COMPARISON VIEW
+1. A Frame Lab panel in the Behavior Brain: source video frame and
+   rendered-character frame side by side, frame-locked at 24 fps —
+   scrubbing either view moves both to the same frame index.
+2. Skeleton overlay drawn on BOTH frames: source Pose landmarks on the
+   source frame, render Pose landmarks on the render frame.
+3. Per-frame error readout under the pair, in shoulder-widths (SW),
+   taken from the current CompareReport.perFrame — plus the report's
+   overallError as the headline number.
+4. The worst-frames list (report.worstFrames, top 5) is clickable:
+   clicking an entry jumps BOTH views to that frame.
+5. A per-joint error heat strip runs across the timeline: one row per
+   compared joint (report.perJoint), cell intensity = that joint's
+   error at that frame, so "which joints fail, when" is visible at a
+   glance. Hands get their own row band (e.4) and the audit gets its
+   own row (h.3).
+
+(b) POSTURE ANALYSIS PANEL
+Per frame, read from the comparison data (computed, never eyeballed):
+1. Pelvis height + travel: from computeFusedPelvisPath (already in
+   danceCompare.ts) — show travel in meters; a full-body clip under
+   0.1 m stays flagged pelvisPathBroken, as today.
+2. Spine lean distribution: the spine_01..05 shares the Bend Rule
+   already applies (10/15/20/25/30%), shown per frame.
+3. TWIST with a confidence flag: twist = angle between the
+   shoulder line and the hip line (image landmarks). Jitter = mean
+   absolute frame-to-frame twist change over a 12-frame (0.5 s)
+   window. When jitter exceeds 6 deg/frame, mark the segment
+   "twist: low confidence" in the panel, and EXCLUDE those frames'
+   twist-derived signal from calibration (the visual compare still
+   shows them). Twist is a known-noisy channel; low-confidence twist
+   never steers gains.
+4. OCCLUSION SUSPICION flag: a joint that was "detected"
+   (visibility >= 0.32) but whose frame error exceeds 2.5x the mean
+   error of its two chain neighbors in the same frame is flagged
+   "occlusion suspected" — likely an invented position. Flagged
+   samples are excluded from the calibration round's per-joint stats.
+
+(c) AUTO-CALIBRATION LOOP ("Calibrate" button on a scored dance)
+Runs computeNextGains in ROUNDS, replacing the single-pass training:
+1. Round = apply gains (applyGainsToMocapRig) -> re-render -> re-track
+   -> re-compare (compareSourceAndRenderTracks).
+2. Keep the new gains ONLY if overallError improves by >= 0.5%.
+   Otherwise reject them, keep the previous gains, and stop.
+3. Stop when a round's improvement is < 1%, or after 6 rounds,
+   whichever comes first.
+4. Log EVERY round as a TrainingRoundLog (round, scoreBefore,
+   scoreAfter, delta, kept, gains, worstJoints) into the entry's
+   rounds[] and the danceBrainStore logs store — same records the
+   Train station already writes.
+5. REFERENCE-ONLY rule: if no round ever improved on the initial
+   score, or the final overallError is still > 0.12 SW, the entry is
+   stored REFERENCE-ONLY: status never advances to "learned",
+   learnedReason states the final error and why, and the Perform
+   station lists it under Reference, not as a performable dance.
+   A bad conversion is never silently shipped as learned.
+
+(d) HONESTY RULES
+Every number the Frame Lab shows comes out of the compare functions.
+No score is displayed that was not computed. Statuses that block a
+clip (render-untrackable, reference-only, twist low confidence,
+hand pose-only, audit unrecoverable) always show their reason text.
+
+(e) HAND & ARM PRECISION PASS
+Pose gives one point per hand — no fingers, no grip. Add hands:
+1. Run MediaPipe HAND Landmarker (21 landmarks per hand) on the SAME
+   feed, alongside Pose Landmarker in the Track station, as a third
+   vendored model file (hand_landmarker.task, same pattern as
+   face_landmarker.task / pose_landmarker.task). No new service.
+2. MERGE RULE: where Hand Landmarker has a hand, its wrist + finger
+   joints OVERRIDE the Pose hand points for that side. Where it is
+   absent (out of frame / occluded), fall back to Pose points and
+   flag those frames "hand: pose-only" in the posture panel. The two
+   sources are never silently mixed inside one frame.
+3. CONVERSION: the Pinoc rig's finger bones — per side:
+   index/middle/ring/pinky _metacarpal + _01/_02/_03, thumb_01/02/03
+   — are driven from the hand landmarks. Finger curl per joint =
+   triangle angle at that joint (MCP/PIP/DIP), the Bend Rule's
+   triangle-angle method, fixed hinge axis per joint — never raw
+   quaternions on a hinge. Curl clamped to [0 deg, 110 deg] per
+   joint. Hand orientation from the palm plane (normal of the
+   wrist / index-MCP / pinky-MCP triangle) drives the hand bone.
+4. COMPARISON: hands get their own per-joint error entries — wrist +
+   5 fingertips (hand landmarks 0, 4, 8, 12, 16, 20) per side, in the
+   same pelvis-rooted, shoulder-width-normalized space — merged into
+   worstJoints when they earn it, and shown as a distinct HAND band
+   in the heat strip, separate from body rows.
+5. CALIBRATION: four reserved gain keys join the gains record —
+   hand_scale_l, hand_scale_r (hand size/reach per side) and
+   finger_curl_l, finger_curl_r (curl amount per side) — same
+   [0.5, 2.0] bounds, same keep-if-improves loop as (c). A grip that
+   systematically under-curls gets corrected by the loop.
+6. COMPLEXITY GUARD: if Hand Landmarker detects a hand in < 50% of
+   a segment's frames, the segment keeps pose-only hands end to end
+   and the panel says so ("hands: pose-only — hand tracking under
+   50%"), same honesty pattern as twist confidence.
+
+(f) ACCURACY STACK — the layers past single-pass MediaPipe
+Engineering layers on our own pipeline, all free/local/in-browser.
+Each one is measured by the Frame Lab; see (f.6).
+1. ENSEMBLE TRACKING: run a SECOND independent pose estimator on the
+   same frames — MoveNet Thunder via TFJS, or RTMPose via ONNX
+   Runtime Web (interchangeable slot, one vendored model). Where the
+   two estimators' joint positions agree within 0.05 SW, confidence
+   is high. Where they disagree by more, take the estimate closer to
+   the physics-plausible position (constant-velocity prediction from
+   the previous 2 frames) and flag the joint "contested" for that
+   frame in the posture panel. The disagreement map feeds the audit
+   (h.1).
+2. TEMPORAL SOLVER (offline pass; realtime tracking is the draft,
+   the offline solve is the master): after capture, re-solve the
+   whole clip with future frames visible — bidirectional smoothing
+   (forward + backward passes averaged), then a Savitzky-Golay stage
+   (window 5, polynomial 2) or One Euro equivalent. Human-limit caps
+   kill tracker teleports: joint velocity cap 6 SW/s, acceleration
+   cap 60 SW/s^2; anything above is solver input error, not motion.
+3. PHYSICS FLOOR & CONTACT: estimate the ground plane from ankle
+   heights in the clip's calmest 10% of frames (lowest ankle
+   velocity). Contact = ankle within 0.05 SW of the floor AND ankle
+   speed < 0.05 SW/s: the foot is planted and locked (no drift).
+   Floor penetration depth and foot-skate (a planted foot's
+   horizontal drift) become SCORED error terms in the compare —
+   numbers the free tools don't expose.
+4. BIOMECHANICAL LIMITS in the converter: bone lengths LOCKED to
+   the performer's measured skeleton (median length per bone over
+   the clip) — landmarks are projected onto the fixed bone lengths
+   before conversion, so a bone can never change length between
+   frames. Per-bone length variance becomes a scored error term.
+   Range-of-motion clamps (the Bend Rule's knee/elbow [0, 150 deg]
+   extended): shoulder flexion [-60, 170], shoulder abduction
+   [-30, 150], hip flexion [-30, 120], hip abduction [-20, 60],
+   neck [-40, 40], total spine lean [-25, 50] with the existing
+   10/15/20/25/30 distribution across spine_01..05.
+5. MULTI-PASS SELF-CONSISTENCY: the render -> re-track -> compare
+   loop always runs the OFFLINE-SOLVED track, and each calibration
+   round re-solves after the gain change. The stored rig carries its
+   full accuracy report: overallError (SW), foot-skate (SW),
+   bone-length variance (%), % contested frames, audit summary (h.3).
+   The library entry IS its measurement.
+6. BENCHMARK MODE: the fixed test clip — the 1986 aerobics segment
+   (479/480 frames detected) already in test-media — is the standing
+   benchmark. Every pipeline change re-runs it; the panel shows
+   before/after overallError on that same material. Honesty anchor:
+   RADiCAL's published reference is 98 mm MPJPE on simple movement —
+   our numbers are shoulder-width units from our own compare and are
+   stated as such, never converted into millimeter claims.
+
+(g) ARM BEND FIX — the elbow is validated, not assumed
+The Bend Rule's hinge self-check runs once per clip and only flips
+an axis that is worse than its neighbors — a systematically wrong
+elbow, consistent with its neighbors, passes forever. Fix:
+1. PER-FRAME ELBOW VALIDATION: for every frame, forward-kinematics
+   the converted elbow + wrist positions and compare against the
+   tracked wrist position (SW units, same as danceCompare). The
+   compare's 0.04 SW floor is where a joint's signal stops being
+   trusted; double it is clearly broken, not noise — so frames with
+   elbow-chain error > 0.08 SW are flagged "elbow suspect" per side
+   in the posture panel and excluded from calibration samples.
+2. SHOULDER-REFERENCE AXIS CHECK: per clip segment, verify the
+   elbow hinge-axis sign against the TRACKED landmarks' own
+   shoulder->elbow->wrist triangle: the tracked triangle's normal is
+   ground truth for which way the elbow bends (forearm on the wrong
+   side of the upper-arm line = flipped). If converted bend
+   direction disagrees with the tracked triangle on > 20% of the
+   segment's frames, flip the axis FOR THAT SEGMENT, re-run the
+   segment, and log the flip with its frame range and reason.
+3. HYPEREXTENSION GUARD: where the tracked triangle is near-straight
+   (angle >= 175 deg), the arm IS straight — the converted hinge
+   angle on those frames is clamped to <= 5 deg regardless of solver
+   output. No elbow popping past straight.
+4. All three checks report per frame/side into the audit (h):
+   pass, flipped, or suspect. No silent corrections — every flip is
+   logged with frame range and reason, visible in the UI.
+
+(h) INTERNAL AUDIT OF QUESTIONABLE FRAMES
+A new AUDIT stage sits between Convert and Perform. Automatic, on
+every conversion including Seed-run items — no path ships an
+unaudited rig.
+1. A frame is QUESTIONABLE if ANY of: any joint visibility < 0.5;
+   ensemble disagreement > 0.05 SW (f.1); elbow suspect (g.1);
+   twist low-confidence (b.3); foot below the floor plane
+   (penetration > 0) or planted-foot skate > 0.05 SW over a contact
+   (f.3); bone-length deviation > 2% from the locked skeleton (f.4);
+   joint acceleration above the 60 SW/s^2 cap (f.2).
+2. AUDIT ACTION per questionable frame, in order:
+   (i) re-solve the frame with the temporal solver using +/-12
+       frames of context (0.5 s each way at 24 fps);
+   (ii) if still questionable, replace it by interpolation between
+       the nearest clean frames on each side (angle slerp on joint
+       rotations, linear on the pelvis path) and mark it
+       REPAIRED-BY-INTERPOLATION;
+   (iii) a RUN of > 12 consecutive questionable frames (0.5 s) is
+       NOT interpolated across: mark the run UNRECOVERABLE, exclude
+       it from the performable rig, keep it in the stored entry as a
+       flagged gap, and the sequence builder treats it as a CUT
+       POINT — never a blend across it.
+3. AUDIT REPORT: every stored entry carries its audit — total
+   frames, % clean, % repaired, % unrecoverable, and the audit list
+   (frame ranges + reason codes). The heat strip shows audit flags
+   as their own row. A clip with > 10% unrecoverable frames cannot
+   be "learned": REFERENCE-ONLY with the audit attached (same rule
+   as c.5).
+
+Success test: open the 1986 aerobics benchmark in the Frame Lab —
+scrubbing shows both frames locked with skeletons; the heat strip
+names the worst joints; Calibrate runs logged rounds that keep only
+improving gains; the stored entry shows its accuracy report and
+audit summary. Then open a clip with a flipped elbow segment: the
+axis check flips it, the flip is in the log with its frame range,
+and the elbow-suspect flags clear on re-run.
