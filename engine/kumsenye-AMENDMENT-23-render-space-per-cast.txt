@@ -1,0 +1,58 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 23: RENDER-SPACE CONTAINMENT,
+PER-CAST POCKETS
+Paste into the SAME Kumsenye Studio project, after Amendment 22.
+Evidence: Lotty's screenshot, Dec 20, 2026, 10:19 AM PT.
+
+THE CONTRADICTION THIS FIXES
+The build reported "0 escaped tongue vertices and 0 escaped tooth
+meshes, incisors seated 4.09 mm behind the lip line" — while the
+render on screen showed BRADLEY with his teeth and tongue in a
+broken cluster OUTSIDE his mouth, floating on his cheek, at
+Jaw −15.0°. Both cannot be true. The render is the truth.
+The self-check measured POSE SPACE (numbers before the full
+transform chain). The failure lives in RENDER SPACE (where the
+head's turn, scale, and mount put the geometry on screen). A check
+that cannot see the failure it claims to prevent is not a check.
+
+RULE 1 — CONTAINMENT IS VERIFIED IN RENDER SPACE
+- The pocket containment check (Amendment 20) runs AFTER the full
+  transform chain — cast swap, head orientation, scale, jaw — on
+  the geometry as it will actually render, sampled across the
+  cycle, including the extremes: jaw at −15°, head at full 3/4
+  turn, closest framing.
+- The Brain strip labels the two checks separately, always:
+  POSE-SPACE ✓/✗ and RENDER-SPACE ✓/✗. The word "contained" may
+  only appear when RENDER-SPACE passes. A pose-space pass with a
+  render-space fail reports as FAIL, with the failing frame's
+  jaw angle and head turn named.
+- Any "0 escaped" claim must state which space it was measured in.
+  No exceptions, including in Gemini's own build summaries.
+
+RULE 2 — EVERY CAST MEMBER GETS THEIR OWN POCKET
+- Amendments 15, 16, and 20 apply PER CHARACTER: Lotty, Sevan,
+  Paris, Belly, Bradley, Bank Teller each get their own fitted
+  pocket, mount, seating, and clamp — fitted to their own head,
+  verified on their own render.
+- A PASS on one character says NOTHING about another. The Brain
+  strip carries a per-cast containment line; the cast list shows
+  a ✓/✗ per member. A member without a render-space PASS does
+  not perform face work — body only, mouth closed, until fitted.
+- FIRST JOB: refit BRADLEY. Reproduce the failing frame exactly
+  (Bradley, 3/4 turn, jaw −15.0°) and fix until that frame is
+  clean: teeth and tongue inside his pocket, inside his mouth,
+  at max jaw, at full turn.
+
+Builder's Notes
+- Frozen, do not touch: Amendments 14–22, the tooth canon, GAIN
+  2.0, frozen bone values. This amendment changes WHERE the check
+  measures and WHO it covers — not the geometry rules themselves.
+- If render-space verification is expensive, sample smart: every
+  frame at jaw extremes and head-turn extremes, every 6th frame
+  elsewhere. A sampled honest check beats a total imaginary one.
+- Proof it works: (1) the Bradley failing frame re-shot after the
+  refit — same character, same 3/4 turn, jaw −15.0°, mouth clean;
+  (2) the per-cast containment line on the Brain strip, all six
+  members, each with their own RENDER-SPACE verdict; (3) one
+  deliberately broken mount (offset a pocket by 10 mm) shown
+  CAUGHT by the render-space check and reported as FAIL — proof
+  the check can actually see this class of failure now.
