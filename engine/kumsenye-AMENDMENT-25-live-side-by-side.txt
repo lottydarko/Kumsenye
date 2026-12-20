@@ -1,0 +1,66 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 25: LIVE SIDE-BY-SIDE
+(The character emulates the task LIVE, beside the video, while
+it learns and corrects.)
+Paste into the SAME Kumsenye Studio project, after Amendment 24.
+Lotty's direction, Dec 20, 2026: "I wanna see the character
+emulating the tasks live side by side with the video while it
+learns and corrects."
+
+THE VIEW — this becomes the learning stage everywhere learning
+happens (TEACH, automatic crawl results, live camera capture,
+and the Behavior Model Viewer):
+- LEFT: the source — the video (streamed, Amendment 14) or the
+  live camera — with its tracked skeleton drawn over the person.
+- RIGHT: the CHARACTER, same size, same framing, emulating the
+  task in real time as the pipeline runs — not after it finishes.
+  Its skeleton overlays it too, so the two skeletons can be
+  compared at a glance.
+- Frame-locked: both sides show the SAME instant, always. One
+  shared scrubber; in live mode, one shared clock. If the
+  character side falls behind the source side, it says so
+  (LAG + ms) instead of silently drifting.
+
+WHILE IT LEARNS — the corrections are VISIBLE:
+- The emulation starts rough and improves IN FRONT OF YOU: as the
+  Frame Lab adjusts its gains round by round, the character's
+  performance updates live, and the body region being corrected
+  is briefly outlined on the character (a calm highlight, fading
+  in under a second) — you SEE each correction land.
+- Audit repairs show the same way: a repaired frame flashes its
+  marker on the shared timeline (REPAIRED-BY-INTERPOLATION /
+  UNRECOVERABLE), never silently.
+- The compare numbers run live under the pair: movement error
+  (SW), energy retained %, timing drift — ticking as rounds
+  complete, ending on the clip's Preservation line (Amendment 21).
+  A round that makes a number WORSE shows it worse. No cosmetic
+  smoothing of the numbers.
+- When learning finishes, the pair keeps playing the finished
+  performance beside the source — the before/after is one replay
+  apart (a "first pass" ghost toggle replays round 1 beside the
+  final, so the learning itself can be re-watched).
+
+LIVE CAPTURE MODE
+- Camera on: Lotty performs, the character emulates beside him
+  with the same live treatment — corrections, numbers, lag honesty.
+  This is the live-performance measurement Amendment 21 promised,
+  now with a face: his energy on the left, its preservation on
+  the right, as it happens.
+
+Builder's Notes
+- This is a VIEW and a live wiring of existing stations (Track,
+  Convert, Frame Lab, Audit, Compare) — no new math, no changed
+  gates. If a station has nothing live to show yet, its side
+  shows its real state (QUEUED / WORKING + what it's doing),
+  never a canned animation pretending to be the emulation.
+- Frozen, do not touch: Amendments 14–24, all gates and honesty
+  rules, the tooth canon, GAIN 2.0.
+- Performance honesty: if the machine can only emulate at a
+  reduced frame rate while learning, it shows the rate it is
+  actually running at on the character side. Smooth-looking is
+  never faked.
+- Proof it works: (1) TEACH the ForHealt1941 walking clip —
+  source left, character right, walking together, corrections
+  outlining as the error ticks down to its final line;
+  (2) one live camera take — Lotty moves, the character answers
+  beside him, lag readout visible; (3) the first-pass ghost
+  replayed beside the final performance of the same clip.
