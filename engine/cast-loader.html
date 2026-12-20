@@ -72,10 +72,11 @@ function put(db, store, key, value) {
   try {
     const db = await openDb();
     for (const f of FILES) {
-      const res = await fetch(castUrl(f.file));
-      if (!res.ok) throw new Error(f.file + ' -> HTTP ' + res.status);
-      const buffer = await res.arrayBuffer();
       const name = f.file.split('/').pop();
+      const target = (typeof castUrl === 'function') ? castUrl(f.file) : f.file;
+      const res = await fetch(target);
+      if (!res.ok) throw new Error(name + ' missing at ' + target + ' (HTTP ' + res.status + ')');
+      const buffer = await res.arrayBuffer();
       await put(db, f.kind === 'vsplat' ? 'vsplats' : 'idle', f.key, { name, buffer });
       log('✓ ' + name + ' → ' + f.key, 'ok');
     }
