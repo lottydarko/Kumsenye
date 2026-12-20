@@ -1,0 +1,102 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 17: THE AUTOMATIC LEARNING MACHINE
++ CENTER-STAGE LAYOUT
+Paste into the SAME Kumsenye Studio project, after Amendment 16.
+Lotty's direction, Dec 20, 2026: master SOLO first (Duet is parked, not
+killed). Make it a very easy to use AUTOMATIC learning machine. Show the
+learned animations automatically. Space the layout out, make it simpler —
+the body takes front and center in the middle. Make a work of art out of
+the layout itself.
+
+PART 1 — THE LAYOUT: THE BODY IS THE PAGE
+- The performing BODY stands in the CENTER of the screen, large, on a
+  clean stage with breathing room on every side. Nothing competes with it.
+- Everything else gets quiet and moves to the edges:
+  · LEFT, a slim rail: the Library — behavior categories as a short,
+    calm list (Dance / Locomotion / Gestures & everyday / Sport /
+    Falls & stunts / Action / Weapons handling).
+  · RIGHT, a slim strip: the Brain — trusted seconds learned, clips by
+    category, DarkoNet version + its measured test score, what it is
+    learning right now. Numbers, no clutter.
+  · BOTTOM: one timeline scrubber for the performing clip.
+  · TOP: the word Kumsenye, and ONE button: TEACH.
+- Every panel, tool, and setting that exists today collapses into
+  drawers that open from the edges when asked. Default state of the
+  app = body, rail, brain strip, scrubber, TEACH. Nothing else visible.
+- Gallery rules: generous empty space, one accent color, no card grids,
+  no dashboards. If a new element wants screen space, it must argue
+  with the body for it — and lose.
+
+PART 2 — IT SHOWS YOU WHAT IT LEARNED, AUTOMATICALLY
+- On open, the body is already PERFORMING the learned animations —
+  no clicks. It plays the trusted library as a living reel:
+  best-confidence clips first, each captioned quietly under the stage:
+  behavior name · source film · confidence · trusted seconds.
+- The reel loops. Selecting anything in the Library rail points the
+  body at that category. A skeleton overlay toggle shows the tracked
+  skeleton over the model — skeleton and model must move TOGETHER.
+- A clip that cannot move the model does NOT get shown as learned.
+  It goes to the Rig Check queue (Part 4) with its reason.
+
+PART 3 — TEACH: ONE BUTTON, WHOLE PIPELINE, NO OPERATION
+- TEACH accepts: a dropped video file, a pasted link, or "Hunt for me"
+  (the automatic crawl). From there the machine runs the WHOLE chain
+  by itself: Grab → Track → Audit → Convert → Learn → Perform.
+- The user watches it happen on the center stage (Stream & Scan view
+  while tracking, Amendment 14), and the chain ENDS with the body
+  performing the new animation on the center stage, automatically.
+- Every gate still applies (license from the item's own metadata,
+  detection/visibility/teleport gates, audit ladder). A rejection
+  states its measured reason on the stage caption — never silence,
+  never a fake success.
+- Automatic crawl keeps running in the background between sessions
+  and reports only what it LEARNED (a new performing clip), never
+  noise. The machine hunts its WEAKEST category first: it keeps score
+  per category and aims the crawl at the emptiest one.
+
+PART 4 — AUTO RIG CHECK (why models might not be moving)
+Suspicion on record: skeletons are learned but models do not move —
+a rigging failure, not a learning failure. Settle it automatically:
+- Every time a cast model loads, the machine runs a RIG CHECK before
+  the model may perform: (a) bone count and the 24-bone contract map —
+  every contract bone matched to a real bone, unmatched ones NAMED;
+  (b) a 1-second test pose (both arms raise, one knee bends) — the
+  machine measures whether the MODEL actually moved, in the viewport,
+  not just whether values changed.
+- Verdict per model, shown on the Brain strip: RIG OK (measured
+  movement) or RIG FAIL with the failing bones listed by name.
+- A RIG FAIL model never performs and never counts as learned
+  animation. The fix list (which bones failed to map/move) is the
+  output — no silent frozen bodies, ever.
+- The current cast (Lotty first) gets rig-checked on first load after
+  this amendment, results on the Brain strip.
+
+PART 5 — THE NETWORK KEEPS LEARNING, AUTOMATICALLY
+- When newly trusted data grows past +60 seconds since the last
+  training, DarkoNet RETRAINS ITSELF (same architecture, same
+  biomechanical projection layer), runs the full proof battery
+  (held-out test, shuffle control, fresh-seed stress), and keeps the
+  version with the best held-out score. Version + scores live on the
+  Brain strip; a worse version is discarded, never silently kept.
+- Regression battery: after every retrain, the machine re-performs
+  five older clips and re-measures them. A clip that got WORSE is
+  flagged on its Library entry. Learning never quietly unlearns.
+- Mirror augmentation: trusted solo clips may be mirrored (left/right
+  swapped) to double training pairs — mirrored pairs pass through the
+  elbow-flip audit (Frame Lab (g)) before they count, and are labeled
+  MIRRORED in the data, never mixed silently with real captures.
+
+Builder's Notes
+- Solo only. Duet/two-person tracking is NOT in this amendment and
+  must not be built from it.
+- Frozen, do not touch: Amendments 14 (Stream & Scan), 15 (Face Fit +
+  Tongue Rest), 16 (Tooth Freeze + Mount/Seating); all gates; the
+  license rule; DarkoNet's architecture and output contract; GAIN 2.0.
+- This amendment changes the HOME/stage layout and the automation —
+  the specialist rooms (Oral, Heads, Timeline, Behavior Brain detail)
+  keep their tools, reached from the edges, not deleted.
+- Proof it works: (1) open the app fresh — within seconds the body is
+  performing a learned clip, captioned, no clicks; (2) TEACH one new
+  video end-to-end and land on the body performing it; (3) Brain strip
+  shows a RIG OK / RIG FAIL verdict with measured movement for every
+  cast model, Lotty first; (4) screenshot the home layout — body
+  center, space around it, rail + strip + scrubber + TEACH only.
