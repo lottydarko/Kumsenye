@@ -1,0 +1,97 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 31: THE STREAM PATH FIX
+Paste into the SAME Kumsenye Studio project, after Amendment 30.
+Evidence: the Dec 20, 2026 inventory check of this app — the
+checker tested the backend LIVE and it answered correctly
+every time. The pipe is good. The player is drinking from
+the wrong pipe.
+
+THE DEFECT — NAME IT EXACTLY
+The backend WORKS. Proven live, Dec 20, 2026:
+- GET /api/ia-meta/DuckandC1951 → 200 OK
+- GET /api/ia/DuckandC1951/DuckandC1951.ia.mp4 with
+  Range: bytes=0-1023 → 206 Partial Content,
+  Content-Type: video/mp4
+- A missing identifier → a proper 404 JSON error.
+The failure is at the <video> element. Streams pointed at a
+stream URL die with "media error 4" —
+MEDIA_ERR_SRC_NOT_SUPPORTED, HTMLVideoElement.error.code —
+and the dashboard's hunt stalls at "Stream failed —
+downloading local fallback." The video element's error
+carries NO server status and NO server message: it hides
+what the backend actually said. Only the fallback
+download (downloadArchiveMp4Single) ever reads the
+backend's JSON {error} — which is why the download works
+and the playback doesn't.
+Surfaced at: src/components/CenterStageHome.tsx:474,
+src/components/DanceBrain.tsx:1673,
+src/components/StreamScanPlayer.tsx:92,
+src/components/LibrarySkeletonModal.tsx:203.
+
+THE FIX — PLAY THROUGH THE PROVEN PATH
+- Playback for Archive items loads the media through the
+  byte-range endpoint that verifiably serves:
+  /api/ia/:id/:file — the SAME route the fallback download
+  already uses successfully. Fetch the media through that
+  endpoint and hand the <video> element a blob / object-URL
+  from the fetched bytes. The player drinks from the pipe
+  that is proven to pour.
+- The fallback becomes the PRIMARY path for playback. It is
+  not a fallback anymore; it is the way video plays.
+- Direct-stream attempts are REMOVED, not retried. No code
+  path points a <video> element at a stream URL for an
+  Archive item again.
+
+RULE 1 — ERRORS STAY HONEST (Master §0, extended)
+- When playback fails, the UI shows the backend's REAL
+  answer: the HTTP status and the JSON {error} message,
+  fetched and displayed.
+- Never the bare "media error 4." Never a generic
+  "Failed to fetch."
+- The video element's error code MAY be shown ALONGSIDE the
+  server error — as a footnote, never instead of it. The
+  server's word is the headline; the element's code is the
+  footnote.
+
+RULE 2 — THE SUCCESS TEST IS §0'S OWN
+- Grab "Duck and Cover" (identifier DuckandC1951). It must
+  PLAY in Stream & Scan — Amendment 14's visible seeding:
+  the film playing live with the skeleton drawing over it,
+  chunks scanning, verdict on the body. Not the fallback.
+  Not a stall. PLAYING.
+- Then the previously failed Seed items — Spot News,
+  Boys Beware, Design for Dreaming. Each one either PLAYS,
+  or fails with its real, specific backend error displayed
+  on screen. A generic failure message on any of the three
+  is a FAIL of this amendment.
+
+RULE 3 — NOTHING ELSE MOVES
+- License check before grab: identical. One item at a
+  time: identical. Segment selection, all stations, Seed
+  caps and logging: identical. This amendment changes how
+  playback loads — nothing about what gets grabbed, in
+  what order, or under what rules.
+
+Builder's Notes
+- Frozen, do not touch: Master Amendment §0's relay design
+  and error-honesty rule, Amendments 14–30, and the
+  endpoint routes themselves (/api/ia-meta/:id,
+  /api/ia/:id/:file stay exactly as built). This amendment
+  changes WHICH route playback uses — never the routes.
+- Implementation shape: one shared playback loader used by
+  all four surfacing components (CenterStageHome,
+  DanceBrain, StreamScanPlayer, LibrarySkeletonModal):
+  resolve the item's MP4 via /api/ia-meta/:id, fetch bytes
+  via /api/ia/:id/:file, create the object-URL, assign to
+  the <video> element, revoke the object-URL on item change
+  and on unmount (no blob leaks across a Seed run).
+- On fetch failure, the loader returns the backend's
+  {status, error} and the component renders BOTH fields.
+  The HTMLVideoElement.error.code, when present, renders
+  as a secondary line.
+- Proof it works: (1) a screenshot of DuckandC1951 PLAYING
+  in Stream & Scan with the skeleton live over the film —
+  a claim without the still is NOT PROVEN; (2) the three
+  Seed items (Spot News, Boys Beware, Design for Dreaming)
+  reported one by one — played, or the real backend error
+  shown; (3) one deliberately bad identifier driven through
+  playback, its real 404 JSON error visible in the UI.
