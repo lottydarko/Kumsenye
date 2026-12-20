@@ -1,0 +1,83 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 28: THE PROFILE SEAT
+Paste into the SAME Kumsenye Studio project, after Amendment 27.
+Evidence: Lotty's screenshot, Dec 20, 2026, 1:07 PM PT — Lotty
+in PROFILE at Jaw −11.3°, the defect below on screen.
+
+THE DEFECT — NAME IT EXACTLY
+In PROFILE view at Jaw −11.3°, Lotty's entire oral assembly —
+the teeth PLUS the pocket/jaw wireframe — sits FORWARD of the
+face, OUTSIDE the head's silhouette, hanging in front of and
+below the lips instead of inside the mouth.
+The teeth themselves are CORRECT. Do not touch them. The SEAT
+is wrong: the pocket/mount transform is offset FORWARD (and
+reads low) relative to the skull's actual mouth. The front
+view masked it; the profile exposes it.
+This is the exact failure Amendments 16 (oral mount), 20
+(mouth pocket), and 23 (render-space containment) were written
+to kill — still alive in RENDER SPACE, at −11.3°, in profile.
+
+THE FIX — RE-SEAT, DON'T REBUILD
+- Derive the pocket's position from the head's OWN mouth: the
+  lip-line landmarks of the cast member's face. NOT from a
+  hand-placed offset. The face says where its mouth is; the
+  pocket sits there.
+- The upper arch hangs from the pocket ceiling exactly as
+  already specified (Amendments 16/20 values UNCHANGED). The
+  whole pocket group re-anchors so that IN PROFILE the
+  assembly sits INSIDE the head silhouette, incisors 3–5 mm
+  behind the closed lip line — Amendment 16's number, now
+  verified in profile too, not just front.
+- This amendment moves the SEAT only: the position of the
+  pocket/mount group. Never the teeth. Never the drive values.
+
+RULE 1 — PROFILE JOINS THE CHECK
+- The render-space containment check (Amendment 23) must
+  sample the PROFILE camera as a first-class angle, alongside
+  front and 3/4. No angle is optional.
+- A containment PASS requires ALL THREE angles at jaw 0° AND
+  jaw −15°. Any oral geometry outside the head silhouette in
+  profile = containment FAIL, reported with the angle named.
+- The Brain strip's render-space line reports per angle:
+  FRONT ✓/✗ · PROFILE ✓/✗ · 3/4 ✓/✗. The word "contained"
+  may only appear when all three pass at both jaw extremes.
+
+RULE 2 — LOTTY FIRST, THEN PER CAST
+- Fix and prove LOTTY first: his seat, derived from his face,
+  proven at all three angles.
+- Then run the same three-angle proof for Sevan, Paris,
+  Belly, Bradley, Bank Teller — each with their OWN seat
+  derived from their OWN face (Amendment 23's per-cast rule).
+- No cast member is "contained" on Lotty's proof. A member
+  without their own three-angle render-space PASS does not
+  perform face work — body only, mouth closed, until seated.
+
+Builder's Notes
+- Frozen, do not touch: the teeth themselves and every Oral
+  Builder setting (Amendment 16 tooth freeze — 28 sculpted
+  teeth, Arch Preset Natural, Enamel Natural Ivory, Gums
+  Healthy Coral, Arch Width 58.0 mm, Arch Depth 42.0 mm,
+  Smile Curve +1.4 mm, Overbite 2.2 mm), GAIN 2.0, the
+  24-bone rig contract, Amendments 14–27. This amendment
+  changes WHERE the pocket group sits — one transform — not
+  the geometry, not the canon, not a single drive value.
+- Seat derivation: anchor the pocket group's origin from the
+  member's own lip-line landmarks (upper and lower lip line
+  of their face, as loaded), so the pocket ceiling, floor,
+  and rim follow the skull's actual mouth in every view.
+  Re-anchoring is a position change of the pocket/mount
+  group only; no tooth, tongue, or pocket geometry is
+  regenerated or reshaped.
+- Sampling: Amendment 23's rule (every frame at jaw and
+  head-turn extremes, every 6th frame elsewhere) now runs
+  across THREE cameras — front, profile, 3/4. The profile
+  camera is a fixed side view on the head's own axis.
+- Reproduce first: the failing frame exactly — Lotty,
+  profile, jaw −11.3° — captured BEFORE the re-seat and
+  re-shot AFTER at the same angle and jaw. The pair is the
+  before/after evidence; the fix is not claimed without it.
+- Proof it works — STILLS, per cast member: front / profile /
+  3/4 at jaw 0.0° and −15.0°, mouth closed (sealed) and at
+  cap — the assembly inside the head silhouette at every
+  angle — PLUS the updated Brain strip containment lines
+  showing RENDER-SPACE PASS per angle per member. A claim
+  without the profile still is NOT PROVEN.
