@@ -1,0 +1,97 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 27: RAPIER PHYSICS + THE
+SKELETON MODEL OF RECORD
+Paste into the SAME Kumsenye Studio project, after Amendment 26.
+Lotty's direction, Dec 20, 2026: Rapier is in — "yea lets write
+it in," "make sure we include this in our info deck" — and the
+engine gets an actual skeleton model of record, named and frozen.
+
+PART 1 — RAPIER IS THE PHYSICS LAYER
+Rapier (rapier.rs, by Dimforge, Apache-2.0, free) is adopted as
+the app's physics engine — the JS/WASM build. Physics has ONE
+job in this engine: keep the body's feet, weight, and falls
+honest. It is a floor and a scale, not a choreographer.
+
+WHAT PHYSICS DOES — AND ONLY THIS
+- GROUND CONTACT: the feet plant. No foot-skating, no sinking
+  through the stage floor, no floating above it. When a captured
+  foot is in contact, it stays where the capture put it; the
+  floor is solid at the stage's measured height.
+- WEIGHT: every bone segment carries mass, derived from the
+  measured body scale (person anchor 1.90 m, standard segment
+  proportions scaled to it). A bowling delivery and a fall carry
+  different momentum because they physically do — the number is
+  computed from the body, never hand-tuned per clip.
+- BALANCE CHECK: a new checker measurement — through each move,
+  does the center of mass stay over the support the feet make?
+  Reported on the Preservation line as a physics note (e.g.
+  "Balance: held · min margin 42 mm" or "Balance: outside
+  support @frame 118"). REPORT FIRST, GATE LATER — the same rule
+  as Amendment 21's thresholds. It flags; it does not fail a
+  clip until Lotty sets the gate from real numbers.
+- FALLS & IMPACTS: gravity is real for the Falls category. A
+  fall is physics-settled — the body comes to rest ON the floor,
+  at rest, not pose-faked mid-air or through the boards.
+
+THE HARD LAW — PHYSICS NEVER REWRITES A PERFORMANCE
+- The captured motion is the law (Amendment 21: movement wins).
+  Physics corrects CONTACT and settles FALLS. Nothing else.
+- Any frame where physics overrides the capture beyond contact
+  correction or a fall settle = FAIL, and the frame is shown
+  with the override named. No silent smoothing, no silent
+  "fixing" of a performance into a different performance.
+
+PART 2 — THE SKELETON MODEL OF RECORD
+- The engine's actual skeleton model is OUR 24-BONE RIG
+  CONTRACT: derived from MediaPipe Pose Landmarker's 33
+  landmarks through the proven converter, embodied in the cast
+  vsplats (441 bones, including the FACIAL_* set). This is the
+  one skeleton every move, every model, and every check speaks.
+  A move that cannot be said in this skeleton is not learned
+  until it can.
+- SMPL / SMPL-X (the parametric research body models) are
+  REFERENCE ONLY — not adopted. Two reasons, both final: their
+  licenses restrict commercial use, and they are not our
+  measured contract — none of our verified numbers live in
+  their skeleton. Read them for ideas; build on ours.
+- THE ESTIMATOR STAYS MEDIAPIPE POSE LANDMARKER — the same
+  estimator in the local pipeline and in the app. One set of
+  eyes, one skeleton, no translation layer between what the
+  machine measured and what the app performs.
+- Adding any other skeleton or any other estimator = a NEW
+  amendment with a FULL re-proof of the measured numbers
+  (Frame Lab, DarkoNet scores, Preservation baselines). Never
+  a silent swap, never a quiet upgrade.
+
+Builder's Notes
+- Rapier packages: @dimforge/rapier3d-compat (single file, WASM
+  embedded — the reliable load in Studio) or @dimforge/rapier3d
+  (separate .wasm asset). Builder picks whichever actually
+  loads in the project; the physics rules above do not change
+  with the package.
+- World setup: gravity −9.81 m/s², world units = meters (the
+  1.90 m person anchor is the scale of record). The stage floor
+  is one fixed collider at stage height. Segment masses come
+  from the standard segment-proportion table scaled to the
+  cast member's measured height — computed once per cast load,
+  shown in the cast's data, never per-clip.
+- Foot contact: contact state per foot bone, per frame; skate
+  is measured as horizontal foot movement while in contact,
+  in mm, reported before/after correction. Contact correction
+  moves the ROOT to honor the planted foot — it never bends
+  the captured leg to reach the floor.
+- Balance: center of mass from the segment masses; support =
+  the contact feet's contact area. Margin = distance from the
+  COM's ground projection to the support edge, min over the
+  clip, reported in mm on the Preservation line.
+- Frozen, do not touch: Amendments 14–26, the tooth canon,
+  GAIN 2.0, the 24-bone rig contract values, all honesty rules.
+  This amendment ADDS a physics layer under the performance
+  and NAMES the skeleton — it changes no gate, no contract,
+  no captured frame.
+- Proof it works: (1) one walking clip with its foot-contact
+  report — skate in mm before correction and after; (2) one
+  fall clip settling on the floor and coming to rest on it;
+  (3) a Preservation line on screen carrying the balance note;
+  (4) one frame where physics WOULD have overridden the
+  capture beyond contact, shown caught and reported as FAIL —
+  proof the hard law is enforced, not just written.
