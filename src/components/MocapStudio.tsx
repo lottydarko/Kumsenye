@@ -2471,6 +2471,11 @@ export function MocapStudio({
               </>
             )}
           </button>
+          {cameraMode === 'face' && (
+            <span className="font-mono-tabular text-[10px] tracking-wide text-[#98a0ad]">
+              FACE FIT (AM 15) · head + neck + shoulders
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setResetSignal((n) => n + 1)}

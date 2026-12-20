@@ -23,9 +23,10 @@ import { listSavedDances } from '../lib/danceBrainStore';
 import { decodeCompactLandmarks, drawTrackedSkeletonOverlay } from '../lib/poseTracker';
 import {
   BRAIN_PURPOSE_LINE,
-  computePreservationReport,
+  computePreservationReportWithLiveRapier,
   formatEntryPreservationLine,
 } from '../lib/preservationEngine';
+import { RAPIER_OFFLINE_EVENT } from '../lib/rapierPhysics';
 import type { BinaryAsset } from '../lib/stageAssetStore';
 import type { SavedDanceEntry } from '../types/danceBrain';
 import type { CastHead, FaceFrame, WorkspaceTab } from '../types/kumsenye';
@@ -250,17 +251,43 @@ export function BehaviorViewer({
     drawOn(stageSkeletonRef.current, showSkeleton && !compareMode && Boolean(activeEntry));
   }, [currentFrameData?.compact, activeEntry, showSkeleton, compareMode]);
 
-  const preservation = useMemo(() => {
-    if (!activeEntry) return null;
-    if (activeEntry.preservation?.balanceNote) return activeEntry.preservation;
-    return computePreservationReport({
+  const [livePreservation, setLivePreservation] = useState<SavedDanceEntry['preservation'] | null>(null);
+  const [rapierToggleTick, setRapierToggleTick] = useState(0);
+
+  useEffect(() => {
+    const onOfflineToggle = () => setRapierToggleTick((n) => n + 1);
+    window.addEventListener(RAPIER_OFFLINE_EVENT, onOfflineToggle);
+    return () => window.removeEventListener(RAPIER_OFFLINE_EVENT, onOfflineToggle);
+  }, []);
+
+  useEffect(() => {
+    if (!activeEntry) {
+      setLivePreservation(null);
+      return;
+    }
+    if (
+      activeEntry.preservation?.physicsSource === 'rapier-live' ||
+      activeEntry.preservation?.physicsSource === 'physics-offline'
+    ) {
+      setLivePreservation(activeEntry.preservation);
+      if (rapierToggleTick === 0) return;
+    }
+    let cancelled = false;
+    void computePreservationReportWithLiveRapier({
       rigFrames: activeEntry.rig.frames,
       movementErrorSw: activeEntry.bestScore ?? activeEntry.accuracy?.overallErrorSw ?? null,
       facingErrorDeg: activeEntry.facing?.twistMedianStepDeg ?? 0,
       breathSynced: true,
       category: activeEntry.category,
+    }).then((rep) => {
+      if (!cancelled) setLivePreservation(rep);
     });
-  }, [activeEntry]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEntry, rapierToggleTick]);
+
+  const preservation = livePreservation ?? activeEntry?.preservation ?? null;
 
   const handleRigCheck = useCallback((verdict: RigCheckVerdict) => {
     setRigChecks((prev) => {
@@ -636,7 +663,14 @@ export function BehaviorViewer({
                 const rc = rigChecks[c.id];
                 const cv = containmentVerdicts[c.id];
                 const rigFail = rc?.status === 'fail';
-                const renderFail = cv ? !cv.renderSpaceOk : false;
+                const hasAngles = Boolean(cv?.angles);
+                const allAnglesOk = Boolean(
+                  cv?.contained &&
+                    cv?.angles?.front.ok &&
+                    cv?.angles?.profile.ok &&
+                    cv?.angles?.threeQuarter.ok
+                );
+                const renderFail = cv && hasAngles ? !allAnglesOk : false;
                 const unavailable = rigFail || renderFail || !sharedVsplats[c.id];
                 const reason = !sharedVsplats[c.id]
                   ? 'no .vsplat'
@@ -644,7 +678,9 @@ export function BehaviorViewer({
                     ? 'RIG FAIL'
                     : renderFail
                       ? 'RENDER-SPACE FAIL'
-                      : 'ready';
+                      : cv && !hasAngles
+                        ? 're-check 3-angle'
+                        : 'ready';
                 return (
                   <button
                     key={c.id}

@@ -5,6 +5,7 @@ import { CANON_LOTTY_SEAT_Z_MM } from '../types/oralRig';
 import {
   computeCastSegmentMasses,
   evaluateClipPhysics,
+  evaluateClipWithLiveRapierWorld,
   simulateFallWithRapier,
   SKELETON_MODEL_OF_RECORD,
   verifyPhysicsNonOverrideGuard,
@@ -65,11 +66,20 @@ export function BlueprintsDrawer({ open, onClose }: BlueprintsDrawerProps) {
         afterPelvis: walkPhysics.correctedPelvisPath,
       });
 
+      const walkLive = await evaluateClipWithLiveRapierWorld({
+        rigFrames: walkFrames,
+        category: 'locomotion',
+        heightM: SKELETON_MODEL_OF_RECORD.personAnchorHeightM,
+      });
+
       setProofOutput([
         `1. Walk Ground Contact: skate ${walkPhysics.footSkateBeforeMm} mm -> ${walkPhysics.footSkateAfterMm} mm (root-only pelvisT)`,
         `2. Rapier Fall Settle: ${fallRes.note}`,
         `3. COM Balance Report: ${walkPhysics.balanceNote} (${castMasses.totalMassKg} kg @ ${castMasses.heightM}m)`,
         `4. Hard Law Non-Override Guard: ${guardFail.passed ? 'UNEXPECTED PASS' : guardFail.reason}`,
+        walkLive.source === 'physics-offline'
+          ? `5. Live vs Estimate (Am 30): PHYSICS OFFLINE — ${walkLive.offlineError}`
+          : `5. Live vs Estimate (Am 30): Rapier ${walkLive.footSkateAfterMm} mm / ${walkLive.balanceMinMarginMm} mm vs JS est ${walkPhysics.footSkateAfterMm} mm / ${walkPhysics.balanceMinMarginMm} mm (Δskate ${((walkLive.footSkateAfterMm ?? 0) - walkPhysics.footSkateAfterMm).toFixed(1)} mm)`,
       ]);
     } catch (err) {
       setProofOutput([`Rapier proof failed: ${err instanceof Error ? err.message : String(err)}`]);

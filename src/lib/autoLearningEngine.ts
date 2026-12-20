@@ -13,6 +13,7 @@ import type {
 import type { RigCheckVerdict } from '../components/VSplatStage';
 
 export type MachineStateWord =
+  | 'NEW BRAIN'
   | 'READY'
   | 'CAPTURING'
   | 'CHECKING'

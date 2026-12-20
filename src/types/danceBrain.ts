@@ -470,9 +470,14 @@ export interface PreservationReport {
   weakFlag: boolean;
   weakReasons: string[];
   balanceNote?: string;
-  balanceMinMarginMm?: number;
-  footSkateBeforeMm?: number;
-  footSkateAfterMm?: number;
+  balanceMinMarginMm?: number | null;
+  footSkateBeforeMm?: number | null;
+  footSkateAfterMm?: number | null;
+  physicsSource?: 'rapier-live' | 'physics-offline' | 'unmeasured';
+  physicsOfflineError?: string | null;
+  physicsSettledOnFloor?: boolean | null;
+  physicsFinalBottomYM?: number | null;
+  physicsFramesStepped?: number;
   physicsOverrideStatus?: 'PASS' | 'FAIL';
   physicsOverrideReason?: string | null;
   summaryLine: string;

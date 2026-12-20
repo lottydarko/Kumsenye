@@ -617,8 +617,24 @@ export function getCastOralProfile(castId: string, castName?: string): CastOralM
 }
 
 /**
- * Amendment 23 Rule 1 — Dual containment verdict separating POSE-SPACE and RENDER-SPACE.
- * The word "contained" may ONLY be true when renderSpaceOk === true.
+ * Amendment 28 Rule 1 — Per-camera-angle containment result requiring BOTH jaw 0° and jaw −15°.
+ */
+export interface AngleContainmentResult {
+  angle: 'front' | 'profile' | 'threeQuarter';
+  label: 'FRONT' | 'PROFILE' | '3/4';
+  ok: boolean;
+  jaw0Ok: boolean;
+  jawCapOk: boolean;
+  escapedCount: number;
+  maxFrontZMm: number;
+  maxDeviationMm: number;
+  reason: string | null;
+}
+
+/**
+ * Amendment 23 + Amendment 28 Rule 1 — Dual containment verdict separating POSE-SPACE and
+ * RENDER-SPACE across ALL THREE cameras (FRONT, PROFILE, 3/4) at jaw 0° and −15°.
+ * The word "contained" may ONLY be true when all three angles pass at both jaw extremes.
  */
 export interface CastContainmentVerdict {
   castId: string;
@@ -629,7 +645,17 @@ export interface CastContainmentVerdict {
   renderSpaceOk: boolean;
   renderEscapedCount: number;
   renderNote: string;
-  /** True ONLY when renderSpaceOk passes — never inferred from pose space alone. */
+  /** Per-angle render-space verdicts (Amendment 28 Rule 1 — no angle is optional). */
+  angles?: {
+    front: AngleContainmentResult;
+    profile: AngleContainmentResult;
+    threeQuarter: AngleContainmentResult;
+  };
+  /** Distance (mm) upper incisors sit behind the closed lip line (target 3–5 mm). */
+  incisorBehindLipMm?: number | null;
+  /** Whether seat was derived directly from the cast member's own lip-line landmarks. */
+  seatSource?: 'lip-landmarks' | 'profile-fallback';
+  /** True ONLY when ALL THREE angles pass render-space at jaw 0° and −15°. */
   contained: boolean;
   maxDeviationMm: number;
   worstJawDeg: number;
@@ -660,6 +686,17 @@ export function saveCastContainmentVerdict(verdict: CastContainmentVerdict): voi
     map[verdict.castId] = verdict;
     window.localStorage.setItem(CAST_CONTAINMENT_STORAGE_KEY, JSON.stringify(map));
     window.dispatchEvent(new CustomEvent(CAST_CONTAINMENT_EVENT, { detail: verdict }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function replaceAllCastContainmentVerdicts(
+  map: Record<string, CastContainmentVerdict>
+): void {
+  try {
+    window.localStorage.setItem(CAST_CONTAINMENT_STORAGE_KEY, JSON.stringify(map ?? {}));
+    window.dispatchEvent(new CustomEvent(CAST_CONTAINMENT_EVENT, { detail: null }));
   } catch {
     // ignore storage errors
   }

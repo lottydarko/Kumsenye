@@ -4,6 +4,7 @@ import {
   GUM_PALETTES,
   LOWER_SLOTS,
   UPPER_SLOTS,
+  type AngleContainmentResult,
   type EnamelFinish,
   type OralRigConfig,
   type TeethConfig,
@@ -1709,7 +1710,8 @@ export function buildAnatomicalFaceBasis(
   eyeR: THREE.Vector3 | null,
   lipUpper: THREE.Vector3 | null,
   fallbackForward: THREE.Vector3,
-  unitScale = 1
+  unitScale = 1,
+  lipLower: THREE.Vector3 | null = null
 ): AnatomicalFaceBasis | null {
   const lipSpanWorld = lipL.distanceTo(lipR);
   if (!Number.isFinite(lipSpanWorld) || lipSpanWorld < 0.015 * unitScale) return null;
@@ -1744,15 +1746,57 @@ export function buildAnatomicalFaceBasis(
     axisU.negate();
   }
 
+  // Amendment 28 — Re-seat anchor from the cast member's OWN closed lip-line landmarks
+  // (midpoint of upper + lower lip line along both vertical U and fore/aft F axes).
+  // Never push the seat forward to the outermost skin of upper lip alone.
   const origin = mouthMid.clone();
-  if (lipUpper) {
+  if (lipUpper && lipLower) {
+    const lipLineCenter = lipUpper.clone().lerp(lipLower, 0.5);
+    const diff = lipLineCenter.sub(mouthMid);
+    const deltaU = diff.dot(axisU);
+    const deltaF = diff.dot(axisF);
+    if (Math.abs(deltaU) < 0.025 * unitScale) {
+      origin.addScaledVector(axisU, deltaU);
+    }
+    if (Math.abs(deltaF) < 0.025 * unitScale) {
+      // Anchor at the inner lip-line plane (clamped backward bias prevents forward overhang in profile).
+      origin.addScaledVector(axisF, Math.min(0.002 * unitScale, deltaF));
+    }
+  } else if (lipUpper) {
     const deltaF = lipUpper.clone().sub(mouthMid).dot(axisF);
     if (Math.abs(deltaF) < 0.025 * unitScale) {
-      origin.addScaledVector(axisF, deltaF);
+      origin.addScaledVector(axisF, Math.min(0, deltaF));
     }
   }
 
   return { origin, axisR, axisU, axisF, lipSpanWorld };
+}
+
+/**
+ * Amendment 28 — Measures the actual upper central incisor labial front face Z (mm)
+ * in `oralHandle.root` local space without touching any sculpted tooth geometry.
+ */
+export function measureUpperIncisorFrontZMm(handle: OralRigHandle): number {
+  handle.root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(handle.root.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const pt = new THREE.Vector3();
+  let maxZ = -Infinity;
+  for (const [key, mesh] of handle.toothMeshes.entries()) {
+    if (!mesh.visible || !/^U[LR][12]$/.test(key)) continue;
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const lb = mesh.geometry.boundingBox!;
+    relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
+    for (const bx of [lb.min.x, lb.max.x]) {
+      for (const by of [lb.min.y, lb.max.y]) {
+        for (const bz of [lb.min.z, lb.max.z]) {
+          pt.set(bx, by, bz).applyMatrix4(relMat);
+          if (pt.z > maxZ) maxZ = pt.z;
+        }
+      }
+    }
+  }
+  return Number.isFinite(maxZ) ? maxZ : 4.3;
 }
 
 export interface RenderSpaceCheckResult {
@@ -1817,9 +1861,9 @@ export function verifyOralRenderSpaceContainment(
 
   const lipHalfSpanMm = (faceBasis.lipSpanWorld * 0.5) * mmPerWorld;
   const maxCheekXMm = Math.max(30, lipHalfSpanMm * 1.24 + 4.0);
-  // Closed mouth: nothing oral may sit on or ahead of the closed lip line (0 mm).
-  // Open mouth: stay recessed inside the open lip pocket rim (+2.5 mm safety envelope).
-  const maxAllowedFrontZMm = opts.jawOpenDeg <= 1.0 ? -0.5 : 2.5;
+  // Amendment 28 — Strict head-silhouette lip plane at BOTH closed (0°) and open (−15°) jaw:
+  // nothing oral may protrude ahead of the closed lip silhouette in profile (never +2.5 mm overhang).
+  const maxAllowedFrontZMm = opts.jawOpenDeg <= 1.0 ? -0.5 : 0.0;
   const maxTopYMm = 22.0;
   const minBottomYMm = -(22.0 + opts.jawOpenDeg * 1.6);
 
@@ -1918,4 +1962,285 @@ export function verifyOralRenderSpaceContainment(
     reason: reasons.length > 0 ? reasons.join(' · ') : null,
   };
 }
+
+export interface ThreeAngleContainmentResult extends RenderSpaceCheckResult {
+  angles: {
+    front: AngleContainmentResult;
+    profile: AngleContainmentResult;
+    threeQuarter: AngleContainmentResult;
+  };
+  incisorBehindLipMm: number;
+}
+
+/**
+ * Amendment 28 Rule 1 — Three-camera render-space containment check.
+ * Samples FRONT (0°), PROFILE (+90° side on the head's own axis), and 3/4 (~37°)
+ * at BOTH jaw 0° (closed) and jaw −15° (full open cap) WITHOUT mutating the live visible rig.
+ * A PASS requires ALL THREE angles at BOTH jaw extremes.
+ */
+export function verifyOralThreeAngleContainment(
+  handle: OralRigHandle,
+  faceBasis: AnatomicalFaceBasis,
+  opts: {
+    teethConfig: TeethConfig;
+    expectedSeatZMm: number;
+    expectedOffsetXMm?: number;
+    expectedOffsetYMm?: number;
+  }
+): ThreeAngleContainmentResult {
+  handle.root.updateMatrixWorld(true);
+  const pose = handle.getContainmentReport();
+  const poseEscapedCount = pose.escapedTongueVertices + pose.escapedToothMeshes;
+  const poseSpaceOk = pose.contained && poseEscapedCount === 0;
+
+  const worldScaleVec = new THREE.Vector3();
+  const rootPosW = new THREE.Vector3();
+  handle.root.getWorldPosition(rootPosW);
+  handle.root.getWorldScale(worldScaleVec);
+  const worldScale = Math.max(
+    1e-7,
+    (Math.abs(worldScaleVec.x) + Math.abs(worldScaleVec.y) + Math.abs(worldScaleVec.z)) / 3
+  );
+  const mmPerWorld = 1 / worldScale;
+
+  const toFaceMm = (worldPt: THREE.Vector3, out: THREE.Vector3) => {
+    const dx = worldPt.x - faceBasis.origin.x;
+    const dy = worldPt.y - faceBasis.origin.y;
+    const dz = worldPt.z - faceBasis.origin.z;
+    out.set(
+      (dx * faceBasis.axisR.x + dy * faceBasis.axisR.y + dz * faceBasis.axisR.z) * mmPerWorld,
+      (dx * faceBasis.axisU.x + dy * faceBasis.axisU.y + dz * faceBasis.axisU.z) * mmPerWorld,
+      (dx * faceBasis.axisF.x + dy * faceBasis.axisF.y + dz * faceBasis.axisF.z) * mmPerWorld
+    );
+    return out;
+  };
+
+  const rootFaceMm = toFaceMm(rootPosW, new THREE.Vector3());
+  const rootDriftXMm = Math.round(Math.abs(rootFaceMm.x - (opts.expectedOffsetXMm ?? 0)) * 100) / 100;
+  const rootDriftYMm = Math.round(Math.abs(rootFaceMm.y - (opts.expectedOffsetYMm ?? 0)) * 100) / 100;
+  const rootDriftZMm = Math.round(Math.abs(rootFaceMm.z - opts.expectedSeatZMm) * 100) / 100;
+
+  // Measure actual upper central incisor distance behind closed lip plane (target 3–5 mm)
+  let maxUpperIncisorZMm = -999;
+  const tmpW = new THREE.Vector3();
+  const tmpF = new THREE.Vector3();
+  for (const [key, mesh] of handle.toothMeshes.entries()) {
+    if (!mesh.visible || !/^U[LR][12]$/.test(key)) continue;
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const lb = mesh.geometry.boundingBox!;
+    for (const bx of [lb.min.x, lb.max.x]) {
+      for (const by of [lb.min.y, lb.max.y]) {
+        for (const bz of [lb.min.z, lb.max.z]) {
+          tmpW.set(bx, by, bz).applyMatrix4(mesh.matrixWorld);
+          toFaceMm(tmpW, tmpF);
+          if (tmpF.z > maxUpperIncisorZMm) maxUpperIncisorZMm = tmpF.z;
+        }
+      }
+    }
+  }
+  const incisorBehindLipMm =
+    maxUpperIncisorZMm === -999 ? 0 : Math.round(-maxUpperIncisorZMm * 100) / 100;
+
+  // Temporarily sample jaw 0° and jaw 15° around TMJ pivot using analytical matrices (zero mesh rebuild).
+  const lowerPivot = handle.root.getObjectByName('tmj-jaw-pivot') as THREE.Group | null;
+  const savedPivotRotX = lowerPivot ? lowerPivot.rotation.x : 0;
+  const pocketBounds = getMouthPocketBounds(opts.teethConfig);
+  const lipHalfSpanMm = faceBasis.lipSpanWorld * 0.5 * mmPerWorld;
+  const maxCheekXMm = Math.max(30, lipHalfSpanMm * 1.24 + 4.0);
+
+  const sampleJawPoints = (jawDeg: number) => {
+    if (lowerPivot) {
+      lowerPivot.rotation.x = degToRad(jawDeg);
+      handle.root.updateMatrixWorld(true);
+    }
+    const maxAllowedFrontZMm = jawDeg <= 0.5 ? -0.5 : 0.0;
+    const maxTopYMm = 22.0;
+    const minBottomYMm = -(22.0 + jawDeg * 1.6);
+
+    let frontEsc = 0;
+    let profileEsc = 0;
+    let tqEsc = 0;
+    let maxDev = 0;
+    let maxFrontZ = -999;
+    const fReasons: string[] = [];
+    const pReasons: string[] = [];
+    const tqReasons: string[] = [];
+
+    const checkPoint = (ptF: THREE.Vector3) => {
+      if (ptF.z > maxFrontZ) maxFrontZ = ptF.z;
+      const overX = Math.max(0, Math.abs(ptF.x) - maxCheekXMm);
+      const overZ = Math.max(0, ptF.z - maxAllowedFrontZMm);
+      const overY = Math.max(0, ptF.y - maxTopYMm, minBottomYMm - ptF.y);
+      // 3/4 view combines lateral & forward silhouette projection (sin(37°)=0.60, cos(37°)=0.80)
+      const projTQ = ptF.z * 0.8 + Math.abs(ptF.x) * 0.6;
+      const maxTQ = maxAllowedFrontZMm * 0.8 + maxCheekXMm * 0.6;
+      const overTQ = Math.max(0, projTQ - maxTQ);
+      const dev = Math.max(overX, overZ, overY, overTQ);
+      if (dev > maxDev) maxDev = dev;
+      return {
+        frontFail: overX > 0.25 || overY > 0.25,
+        profileFail: overZ > 0.25 || overY > 0.25,
+        tqFail: overTQ > 0.25 || overZ > 0.25 || overY > 0.25,
+      };
+    };
+
+    // Check every visible tooth bounding box corner
+    let toothProfileOut = 0;
+    let toothFrontOut = 0;
+    let toothTqOut = 0;
+    for (const mesh of handle.toothMeshes.values()) {
+      if (!mesh.visible) continue;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      const lb = mesh.geometry.boundingBox!;
+      let fF = false;
+      let pF = false;
+      let tF = false;
+      for (const bx of [lb.min.x, lb.max.x]) {
+        for (const by of [lb.min.y, lb.max.y]) {
+          for (const bz of [lb.min.z, lb.max.z]) {
+            tmpW.set(bx, by, bz).applyMatrix4(mesh.matrixWorld);
+            toFaceMm(tmpW, tmpF);
+            const r = checkPoint(tmpF);
+            if (r.frontFail) fF = true;
+            if (r.profileFail) pF = true;
+            if (r.tqFail) tF = true;
+          }
+        }
+      }
+      if (fF) toothFrontOut += 1;
+      if (pF) toothProfileOut += 1;
+      if (tF) toothTqOut += 1;
+    }
+
+    // Check pocket front rim inside head silhouette (catches wireframe hanging forward in profile!)
+    const rimCorners: [number, number, number][] = [
+      [-pocketBounds.halfW * 0.72, pocketBounds.ceilingFrontY * 0.35, pocketBounds.frontRimZ],
+      [pocketBounds.halfW * 0.72, pocketBounds.ceilingFrontY * 0.35, pocketBounds.frontRimZ],
+      [0, pocketBounds.floorFrontRimY * 0.55, pocketBounds.frontRimZ],
+    ];
+    let rimProfileOut = 0;
+    for (const [rx, ry, rz] of rimCorners) {
+      tmpW.set(rx, ry, rz).applyMatrix4(handle.root.matrixWorld);
+      toFaceMm(tmpW, tmpF);
+      // Pocket rim is an inner-lip housing — allow up to +0.5 mm inside lip vermilion thickness
+      if (tmpF.z > maxAllowedFrontZMm + 0.5) {
+        rimProfileOut += 1;
+        const dev = tmpF.z - (maxAllowedFrontZMm + 0.5);
+        if (dev > maxDev) maxDev = dev;
+        if (tmpF.z > maxFrontZ) maxFrontZ = tmpF.z;
+      }
+    }
+
+    // Check sampled rendered tongue vertices
+    let tongueFrontOut = 0;
+    let tongueProfileOut = 0;
+    let tongueTqOut = 0;
+    const tAttr = handle.tongueMesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (tAttr) {
+      const matW = handle.tongueMesh.matrixWorld;
+      for (let i = 0; i < tAttr.count; i += 4) {
+        tmpW.fromBufferAttribute(tAttr, i).applyMatrix4(matW);
+        toFaceMm(tmpW, tmpF);
+        const r = checkPoint(tmpF);
+        if (r.frontFail) tongueFrontOut += 1;
+        if (r.profileFail) tongueProfileOut += 1;
+        if (r.tqFail) tongueTqOut += 1;
+      }
+    }
+
+    frontEsc = toothFrontOut + tongueFrontOut + (rootDriftXMm > 3.5 || rootDriftYMm > 4.0 ? 1 : 0);
+    profileEsc = toothProfileOut + tongueProfileOut + rimProfileOut + (rootDriftZMm > 3.5 || rootDriftYMm > 4.0 ? 1 : 0);
+    tqEsc = toothTqOut + tongueTqOut + (rootDriftXMm > 3.5 || rootDriftZMm > 3.5 ? 1 : 0);
+
+    if (toothFrontOut > 0) fReasons.push(`${toothFrontOut} tooth outside cheek/vert`);
+    if (tongueFrontOut > 0) fReasons.push(`${tongueFrontOut} tongue pts out`);
+    if (rootDriftXMm > 3.5) fReasons.push(`drift X ${rootDriftXMm.toFixed(1)}mm`);
+    if (toothProfileOut > 0) pReasons.push(`${toothProfileOut} tooth past lip plane`);
+    if (rimProfileOut > 0) pReasons.push(`pocket rim +${(maxFrontZ).toFixed(1)}mm ahead of lip`);
+    if (tongueProfileOut > 0) pReasons.push(`${tongueProfileOut} tongue pts past lip`);
+    if (rootDriftZMm > 3.5) pReasons.push(`drift Z ${rootDriftZMm.toFixed(1)}mm`);
+    if (toothTqOut > 0) tqReasons.push(`${toothTqOut} tooth outside 3/4 silhouette`);
+    if (tongueTqOut > 0) tqReasons.push(`${tongueTqOut} tongue pts out in 3/4`);
+
+    return {
+      frontEsc,
+      profileEsc,
+      tqEsc,
+      maxFrontZ: maxFrontZ === -999 ? 0 : maxFrontZ,
+      maxDev,
+      fReason: fReasons[0] ?? null,
+      pReason: pReasons[0] ?? null,
+      tqReason: tqReasons[0] ?? null,
+    };
+  };
+
+  const s0 = sampleJawPoints(0);
+  const sCap = sampleJawPoints(15);
+
+  if (lowerPivot) {
+    lowerPivot.rotation.x = savedPivotRotX;
+    handle.root.updateMatrixWorld(true);
+  }
+
+  const frontRes: AngleContainmentResult = {
+    angle: 'front',
+    label: 'FRONT',
+    ok: s0.frontEsc === 0 && sCap.frontEsc === 0,
+    jaw0Ok: s0.frontEsc === 0,
+    jawCapOk: sCap.frontEsc === 0,
+    escapedCount: s0.frontEsc + sCap.frontEsc,
+    maxFrontZMm: Math.round(Math.max(s0.maxFrontZ, sCap.maxFrontZ) * 100) / 100,
+    maxDeviationMm: Math.round(Math.max(s0.maxDev, sCap.maxDev) * 100) / 100,
+    reason: sCap.fReason ?? s0.fReason ?? null,
+  };
+  const profileRes: AngleContainmentResult = {
+    angle: 'profile',
+    label: 'PROFILE',
+    ok: s0.profileEsc === 0 && sCap.profileEsc === 0,
+    jaw0Ok: s0.profileEsc === 0,
+    jawCapOk: sCap.profileEsc === 0,
+    escapedCount: s0.profileEsc + sCap.profileEsc,
+    maxFrontZMm: Math.round(Math.max(s0.maxFrontZ, sCap.maxFrontZ) * 100) / 100,
+    maxDeviationMm: Math.round(Math.max(s0.maxDev, sCap.maxDev) * 100) / 100,
+    reason: sCap.pReason ?? s0.pReason ?? null,
+  };
+  const tqRes: AngleContainmentResult = {
+    angle: 'threeQuarter',
+    label: '3/4',
+    ok: s0.tqEsc === 0 && sCap.tqEsc === 0,
+    jaw0Ok: s0.tqEsc === 0,
+    jawCapOk: sCap.tqEsc === 0,
+    escapedCount: s0.tqEsc + sCap.tqEsc,
+    maxFrontZMm: Math.round(Math.max(s0.maxFrontZ, sCap.maxFrontZ) * 100) / 100,
+    maxDeviationMm: Math.round(Math.max(s0.maxDev, sCap.maxDev) * 100) / 100,
+    reason: sCap.tqReason ?? s0.tqReason ?? null,
+  };
+
+  const renderSpaceOk = frontRes.ok && profileRes.ok && tqRes.ok;
+  const failingAngles: string[] = [];
+  if (!frontRes.ok) failingAngles.push(`FRONT (${frontRes.reason ?? 'out'})`);
+  if (!profileRes.ok) failingAngles.push(`PROFILE (${profileRes.reason ?? 'out'})`);
+  if (!tqRes.ok) failingAngles.push(`3/4 (${tqRes.reason ?? 'out'})`);
+
+  return {
+    poseSpaceOk,
+    poseEscapedCount,
+    renderSpaceOk,
+    renderEscapedCount: frontRes.escapedCount + profileRes.escapedCount + tqRes.escapedCount,
+    contained: renderSpaceOk,
+    maxDeviationMm: Math.round(Math.max(rootDriftXMm, rootDriftYMm, rootDriftZMm, s0.maxDev, sCap.maxDev) * 100) / 100,
+    rootDriftXMm,
+    rootDriftYMm,
+    rootDriftZMm,
+    maxFrontLipZMm: Math.round(Math.max(s0.maxFrontZ, sCap.maxFrontZ) * 100) / 100,
+    incisorBehindLipMm,
+    reason: failingAngles.length > 0 ? failingAngles.join(' · ') : null,
+    angles: {
+      front: frontRes,
+      profile: profileRes,
+      threeQuarter: tqRes,
+    },
+  };
+}
+
 

@@ -37,7 +37,7 @@ import {
 } from '../lib/converterSlot';
 import { runGraftCompetition } from '../lib/graftEngine';
 import { planLongVideoChunks } from '../lib/longVideoChunker';
-import { computePreservationReport } from '../lib/preservationEngine';
+import { computePreservationReportWithLiveRapier } from '../lib/preservationEngine';
 import {
   analyzePostureAndFloor,
   FRAME_LAB_THRESHOLDS,
@@ -608,9 +608,9 @@ export function DanceBrain({
       if ((err as Error)?.name === 'AbortError') {
         setGrabError('Download cancelled.');
       } else {
-        const rawMsg = err instanceof Error ? err.message : 'Relay download failed.';
+        const rawMsg = err instanceof Error ? err.message : 'Backend download failed.';
         const honestMsg = /^failed to fetch$/i.test(rawMsg.trim())
-          ? 'Archive media relay unreachable (network error).'
+          ? 'Studio backend unreachable at /api/ia (network error).'
           : rawMsg;
         setGrabError(`${honestMsg} You can also drop a local MP4 below.`);
       }
@@ -1202,7 +1202,7 @@ export function DanceBrain({
       createdAt: library.find((d) => d.id === params.id)?.createdAt ?? Date.now(),
       updatedAt: Date.now(),
     };
-    entry.preservation = computePreservationReport({
+    entry.preservation = await computePreservationReportWithLiveRapier({
       rigFrames: entry.rig.frames,
       sourceFrames,
       movementErrorSw: entry.bestScore,
@@ -2286,7 +2286,7 @@ export function DanceBrain({
       createdAt: now,
       updatedAt: now,
     };
-    entry.preservation = computePreservationReport({
+    entry.preservation = await computePreservationReportWithLiveRapier({
       rigFrames: entry.rig.frames,
       sourceFrames: tracked.frames,
       movementErrorSw: entry.bestScore,
@@ -2705,7 +2705,7 @@ export function DanceBrain({
             const isThrottle = err instanceof ArchiveHttpError && err.isThrottle;
             const rawMsg = err instanceof Error ? err.message : 'Unexpected seed error.';
             const msg = /^failed to fetch$/i.test(rawMsg.trim())
-              ? 'Archive media relay unreachable (network error).'
+              ? 'Studio backend unreachable at /api/ia (network error).'
               : rawMsg;
             pushLog({
               category: cat.id,

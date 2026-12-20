@@ -40,8 +40,9 @@ import {
 import {
   buildAnatomicalFaceBasis,
   buildOralRigHandle,
+  measureUpperIncisorFrontZMm,
   modulateTongueForExpression,
-  verifyOralRenderSpaceContainment,
+  verifyOralThreeAngleContainment,
   type OralRigHandle,
 } from '../lib/oralGeometry';
 
@@ -1400,6 +1401,8 @@ export function VSplatStage({
     localInHead: THREE.Matrix4;
     restArchScale: number;
     restArchWidthMm: number;
+    seatSource: 'lip-landmarks' | 'profile-fallback';
+    incisorFrontZMm: number | null;
   } | null>(null);
   const debugOralOffsetZRef = useRef<number>(debugOralOffsetZMm);
   debugOralOffsetZRef.current = debugOralOffsetZMm;
@@ -1489,7 +1492,8 @@ export function VSplatStage({
       ctrl.maxDistance = charHeight * 5.0;
 
       if (mode === 'face') {
-        // Fit whole head + neck + top of shoulders centered with generous margin on all four sides.
+        // FACE FIT (AM 15): fixed test camera — whole head + neck + top of shoulders centered
+        // with clear margin on all four sides (no auto-zoom, no drift, no reframing mid-cycle).
         ctrl.target.copy(faceCenter);
         ctrl.target.y -= faceHeight * 0.14;
         const faceDist = faceHeight * 3.95;
@@ -2271,6 +2275,9 @@ export function VSplatStage({
             const hasEyeL = readBone(ch, 'FACIAL_L_Eye', _vA);
             const hasEyeR = readBone(ch, 'FACIAL_R_Eye', _vB);
             const hasLipUpper = readBone(ch, 'FACIAL_C_LipUpper', _vUC);
+            const hasLipLower = readBone(ch, 'FACIAL_C_LipLower', _vLC);
+            const seatSource: 'lip-landmarks' | 'profile-fallback' =
+              hasLipUpper && hasLipLower ? 'lip-landmarks' : 'profile-fallback';
             const basis = buildAnatomicalFaceBasis(
               _vCL,
               _vCR,
@@ -2278,7 +2285,8 @@ export function VSplatStage({
               hasEyeR ? _vB : null,
               hasLipUpper ? _vUC : null,
               faceForwardRef.current,
-              us
+              us,
+              hasLipLower ? _vLC : null
             );
             if (basis) {
               _mOral.makeBasis(basis.axisR, basis.axisU, basis.axisF);
@@ -2299,6 +2307,8 @@ export function VSplatStage({
                 localInHead,
                 restArchScale,
                 restArchWidthMm,
+                seatSource,
+                incisorFrontZMm: null,
               };
               oralMountCacheRef.current = mountCache;
             }
@@ -2310,12 +2320,22 @@ export function VSplatStage({
         oralHandle.root.visible = hasMouthFrame;
         if (hasMouthFrame && mountCache && headMatLive) {
           const ex = extrasRef.current;
-          // Amendment 16 (Lotty canon freeze) + Amendment 23 (per-cast fitted mount & pocket profile)
+          // Amendment 16 (Lotty canon freeze) + Amendment 23 (per-cast mount) + Amendment 28 (lip-line re-seat)
           const isLotty = activeCastIdNow === 'lotty';
           const baseOralCfg = freezeLottyCanonTeeth(oralCfg);
           const faultOffsetZ = debugOralOffsetZRef.current || 0;
-          const seatZ = (isLotty ? CANON_LOTTY_SEAT_Z_MM : castProfile.seatZMm) + faultOffsetZ;
           const mountScale = clamp(castProfile.scale, 0.5, 1.4);
+          // Derive seat Z from actual mounted upper central incisors so they sit 4.0 mm behind
+          // the closed lip line (target band: 3–5 mm) without touching frozen tooth geometry.
+          const measuredIncisorZ =
+            mountCache.incisorFrontZMm ?? measureUpperIncisorFrontZMm(oralHandle);
+          const derivedSeatZ =
+            mountCache.seatSource === 'lip-landmarks'
+              ? clamp(-(4.0 + measuredIncisorZ) * mountScale, -14, -5)
+              : isLotty
+                ? CANON_LOTTY_SEAT_Z_MM
+                : castProfile.seatZMm;
+          const seatZ = derivedSeatZ + faultOffsetZ;
           _vUserPos.set(castProfile.offsetXMm, castProfile.offsetYMm, seatZ);
           _qOralPitch.setFromAxisAngle(_vEulerX, (castProfile.pitchDeg * Math.PI) / 180);
           _vUserScale.set(mountScale, mountScale, mountScale);
@@ -2357,12 +2377,15 @@ export function VSplatStage({
             mount: { ...baseOralCfg.mount, offsetZMm: seatZ, xrayMode: Boolean(xrayViewModeRef.current) },
           };
           oralHandle.update(stageOralCfg, liveJawDeg, liveTongue, null);
+          if (mountCache.incisorFrontZMm === null) {
+            mountCache.incisorFrontZMm = measureUpperIncisorFrontZMm(oralHandle);
+          }
           // Never draw Oral Studio helper domes or amber lip rings over a real character face
           oralHandle.palateGuide.visible = false;
           oralHandle.lipGuide.visible = false;
 
-          // Amendment 23 Rule 1 — Smart-sampled RENDER-SPACE containment check AFTER the full transform chain.
-          // Samples every frame at jaw extremes (>= 10°), fault injection, head-turn extremes, and every 6th frame otherwise.
+          // Amendment 23 + Amendment 28 Rule 1 — Strict three-camera (FRONT / PROFILE / 3/4)
+          // RENDER-SPACE containment check at both jaw 0° and jaw −15°.
           renderCheckTickRef.current += 1;
           const isExtremeJaw = liveJawDeg >= 10 || liveJawDeg <= 0.5;
           const hasFault = Math.abs(faultOffsetZ) > 0.1;
@@ -2377,6 +2400,7 @@ export function VSplatStage({
             const hasEyeL = readBone(ch, 'FACIAL_L_Eye', _vA);
             const hasEyeR = readBone(ch, 'FACIAL_R_Eye', _vB);
             const hasLipUpper = readBone(ch, 'FACIAL_C_LipUpper', _vUC);
+            const hasLipLower = readBone(ch, 'FACIAL_C_LipLower', _vLC);
             const liveBasis = buildAnatomicalFaceBasis(
               _vCL,
               _vCR,
@@ -2384,7 +2408,8 @@ export function VSplatStage({
               hasEyeR ? _vB : null,
               hasLipUpper ? _vUC : null,
               faceForwardRef.current,
-              unitScaleRef.current
+              unitScaleRef.current,
+              hasLipLower ? _vLC : null
             );
             if (liveBasis) {
               const camDir = _vPt.subVectors(camera.position, liveBasis.origin);
@@ -2399,15 +2424,18 @@ export function VSplatStage({
                 headYawDeg = Math.round(((Math.atan2(crossY, dot) * 180) / Math.PI));
               }
 
-              const expectedSeatZMm = isLotty ? CANON_LOTTY_SEAT_Z_MM : castProfile.seatZMm;
-              const check = verifyOralRenderSpaceContainment(oralHandle, liveBasis, {
-                jawOpenDeg: liveJawDeg,
-                expectedSeatZMm,
+              const check = verifyOralThreeAngleContainment(oralHandle, liveBasis, {
+                teethConfig: baseOralCfg.teeth,
+                expectedSeatZMm: derivedSeatZ,
                 expectedOffsetXMm: castProfile.offsetXMm,
                 expectedOffsetYMm: castProfile.offsetYMm,
               });
 
-              const verdictKey = `${activeCastIdNow}|${check.poseSpaceOk}|${check.renderSpaceOk}|${Math.round(check.maxDeviationMm)}|${hasFault}|${Math.round(liveJawDeg)}`;
+              const fOk = check.angles.front.ok;
+              const pOk = check.angles.profile.ok;
+              const tqOk = check.angles.threeQuarter.ok;
+              const allContained = fOk && pOk && tqOk && check.renderSpaceOk;
+              const verdictKey = `${activeCastIdNow}|${check.poseSpaceOk}|${fOk}|${pOk}|${tqOk}|${Math.round(check.maxDeviationMm)}|${hasFault}|${Math.round(liveJawDeg)}`;
               if (verdictKey !== lastContainmentEmitRef.current) {
                 lastContainmentEmitRef.current = verdictKey;
                 const verdict: CastContainmentVerdict = {
@@ -2418,26 +2446,29 @@ export function VSplatStage({
                   poseNote: check.poseSpaceOk
                     ? '0 escaped in pose-space'
                     : `${check.poseEscapedCount} escaped in pose-space`,
-                  renderSpaceOk: check.renderSpaceOk,
+                  renderSpaceOk: allContained,
                   renderEscapedCount: check.renderEscapedCount,
-                  renderNote: check.renderSpaceOk
-                    ? `contained in render-space (max drift ${check.maxDeviationMm.toFixed(1)} mm)`
+                  renderNote: allContained
+                    ? `contained · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (incisors ${check.incisorBehindLipMm.toFixed(1)} mm behind lip)`
                     : `FAIL (${check.reason ?? 'outside pocket'}) @ jaw -${liveJawDeg.toFixed(1)}°, yaw ${headYawDeg}°`,
-                  contained: check.renderSpaceOk,
+                  contained: allContained,
                   maxDeviationMm: check.maxDeviationMm,
                   worstJawDeg: -Math.round(liveJawDeg * 10) / 10,
                   worstHeadYawDeg: headYawDeg,
-                  worstReason: check.renderSpaceOk ? null : check.reason,
+                  worstReason: allContained ? null : check.reason,
                   samplesChecked: renderCheckTickRef.current,
                   faultInjected: hasFault,
                   testedAt: Date.now(),
+                  angles: check.angles,
+                  incisorBehindLipMm: check.incisorBehindLipMm,
+                  seatSource: mountCache.seatSource,
                 };
                 if (!hasFault) saveCastContainmentVerdict(verdict);
                 onContainmentCheckRef.current?.(verdict);
               }
 
-              // Rule 2 Gate: hide oral assembly in normal render if RENDER-SPACE failed (body only, mouth closed).
-              if (!check.renderSpaceOk && !xrayViewModeRef.current && !hasFault) {
+              // Rule 2 Gate: hide oral assembly in normal render if ANY of the 3 angles failed (body only, mouth closed).
+              if (!allContained && !xrayViewModeRef.current && !hasFault) {
                 oralHandle.root.visible = false;
               }
             }

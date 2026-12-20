@@ -98,10 +98,29 @@ export interface RapierFallResult {
   note: string;
 }
 
+export const RAPIER_OFFLINE_EVENT = 'kumsenye:rapier-offline-toggle';
 let rapierInitPromise: Promise<typeof RAPIER> | null = null;
+let rapierOfflineTestBlocked = false;
+let rapierOfflineTestReason = 'WASM load blocked (Amendment 30 offline honesty check)';
+
+/** Diagnostic switch allowing live verification of Amendment 30 Rule 1 (PHYSICS OFFLINE). */
+export function setRapierOfflineTestBlock(blocked: boolean, reason?: string): void {
+  rapierOfflineTestBlocked = blocked;
+  if (reason) rapierOfflineTestReason = reason;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(RAPIER_OFFLINE_EVENT, { detail: { blocked } }));
+  }
+}
+
+export function isRapierOfflineTestBlocked(): boolean {
+  return rapierOfflineTestBlocked;
+}
 
 /** Idempotent initializer for @dimforge/rapier3d-compat WASM build. */
 export async function initRapier(): Promise<typeof RAPIER> {
+  if (rapierOfflineTestBlocked) {
+    throw new Error(rapierOfflineTestReason);
+  }
   if (!rapierInitPromise) {
     rapierInitPromise = RAPIER.init().then(() => RAPIER);
   }
@@ -684,7 +703,10 @@ export async function simulateFallWithRapier(
   };
 }
 
-/** Convenience helper used when formatting Preservation + Rapier balance line together. */
+/**
+ * DIAGNOSTIC JS ESTIMATE ONLY (retired by Amendment 30 Rule 1 as a source for reported numbers).
+ * Kept solely for the side-by-side comparison table against the live stepped Rapier world.
+ */
 export function attachPhysicsToPreservationLine(
   report: PreservationReport,
   physics: ClipPhysicsReport
@@ -696,8 +718,676 @@ export function attachPhysicsToPreservationLine(
     balanceMinMarginMm: physics.balanceMinMarginMm,
     footSkateBeforeMm: physics.footSkateBeforeMm,
     footSkateAfterMm: physics.footSkateAfterMm,
+    physicsSource: 'unmeasured',
+    physicsOfflineError: null,
     physicsOverrideStatus: physics.overrideGuard.passed ? 'PASS' : 'FAIL',
     physicsOverrideReason: physics.overrideGuard.reason,
     summaryLine: summaryWithBalance,
+  };
+}
+
+export interface LiveRapierClipResult {
+  source: 'rapier-live' | 'physics-offline';
+  offlineError: string | null;
+  castHeightM: number;
+  totalMassKg: number;
+  gravityMps2: number;
+  floorY: number;
+  framesStepped: number;
+  contactFramesCount: number;
+  footSkateBeforeMm: number | null;
+  footSkateAfterMm: number | null;
+  balanceMinMarginMm: number | null;
+  balanceWorstFrame: number | null;
+  balanceOutsideFrames: number[];
+  balanceNote: string;
+  correctedPelvisPath: [number, number, number][];
+  settledOnFloor: boolean | null;
+  finalBottomYM: number | null;
+  finalVelYMps: number | null;
+  overrideGuard: PhysicsNonOverrideResult;
+}
+
+export interface LiveRapierFrameSample {
+  source: 'rapier-live' | 'physics-offline';
+  offlineError: string | null;
+  leftContact: boolean;
+  rightContact: boolean;
+  footSkateMm: number | null;
+  balanceMarginMm: number | null;
+  comWorld: [number, number, number] | null;
+  floorY: number;
+  gravityMps2: number;
+  framesStepped: number;
+}
+
+export interface LiveRapierPerformanceSession {
+  source: 'rapier-live' | 'physics-offline';
+  offlineError: string | null;
+  stepFrame: (
+    body: BodyBoneEulerMap | null,
+    pelvisT: [number, number, number] | null,
+    frameIdx: number
+  ) => LiveRapierFrameSample;
+  dispose: () => void;
+}
+
+/** Shared helper building the canonical floor collider at y = STAGE_FLOOR_Y_M (0.0 m). */
+function createStageFloor(rapier: typeof RAPIER, world: RAPIER.World) {
+  const floorBody = world.createRigidBody(
+    rapier.RigidBodyDesc.fixed().setTranslation(0, STAGE_FLOOR_Y_M - 0.1, 0)
+  );
+  const floorCollider = world.createCollider(
+    rapier.ColliderDesc.cuboid(12.0, 0.1, 12.0).setFriction(0.85).setRestitution(0.05),
+    floorBody
+  );
+  return { floorBody, floorCollider };
+}
+
+/**
+ * Amendment 30 — LIVE STEPPED RAPIER WORLD evaluator for the automatic clip pipeline.
+ * Builds ONE real Rapier WASM world per clip (floor y = 0, gravity −9.81 m/s², segment masses
+ * from computeCastSegmentMasses), steps every frame at 24 fps, reads foot contact, skate (mm),
+ * COM balance margin (mm), and fall settling directly from the stepped world, and runs
+ * verifyPhysicsNonOverrideGuard live.
+ *
+ * Rule 1 Honesty: if init/world/step fails for ANY reason, returns source='physics-offline'
+ * with the real error and ALL physics numbers null. Never substitutes JS estimates.
+ */
+export async function evaluateClipWithLiveRapierWorld(params: {
+  rigFrames: Array<{ t: number; body: BodyBoneEulerMap; __pelvisT?: [number, number, number] }>;
+  pelvisPath?: ([number, number, number] | undefined)[];
+  category?: BehaviorCategoryId;
+  heightM?: number;
+}): Promise<LiveRapierClipResult> {
+  const { rigFrames, pelvisPath, category, heightM = PERSON_ANCHOR_HEIGHT_M } = params;
+  const masses = computeCastSegmentMasses(heightM);
+  const rawPelvis: [number, number, number][] = rigFrames.map((f, i) => {
+    const p = pelvisPath?.[i] ?? f.__pelvisT;
+    return p ? [p[0], p[1], p[2]] : [0, 0, 0];
+  });
+
+  if (rigFrames.length === 0) {
+    return {
+      source: 'rapier-live',
+      offlineError: null,
+      castHeightM: masses.heightM,
+      totalMassKg: masses.totalMassKg,
+      gravityMps2: GRAVITY_MPS2,
+      floorY: STAGE_FLOOR_Y_M,
+      framesStepped: 0,
+      contactFramesCount: 0,
+      footSkateBeforeMm: null,
+      footSkateAfterMm: null,
+      balanceMinMarginMm: null,
+      balanceWorstFrame: null,
+      balanceOutsideFrames: [],
+      balanceNote: 'Balance: unmeasured (0 frames)',
+      correctedPelvisPath: [],
+      settledOnFloor: null,
+      finalBottomYM: null,
+      finalVelYMps: null,
+      overrideGuard: {
+        passed: true,
+        failedFrame: null,
+        violatedBone: null,
+        maxBoneAngleDeltaDeg: 0,
+        reason: 'PASS — empty clip',
+      },
+    };
+  }
+
+  let world: RAPIER.World | null = null;
+  try {
+    const rapier = await initRapier();
+    world = new rapier.World({ x: 0.0, y: GRAVITY_MPS2, z: 0.0 });
+    const substeps = 4;
+    world.timestep = 1 / (KUMSENYE_FPS * substeps);
+    const { floorCollider } = createStageFloor(rapier, world);
+
+    // Build real kinematic rigid bodies for segments using computeCastSegmentMasses proportions
+    const segDefs: Array<{ key: keyof FrameJointPositions; halfH: number; r: number }> = [
+      { key: 'pelvis', halfH: 0.1, r: 0.12 },
+      { key: 'torso', halfH: 0.18, r: 0.14 },
+      { key: 'head', halfH: 0.1, r: 0.09 },
+      { key: 'handL', halfH: 0.04, r: 0.04 },
+      { key: 'handR', halfH: 0.04, r: 0.04 },
+      { key: 'footL', halfH: 0.02, r: 0.06 },
+      { key: 'footR', halfH: 0.02, r: 0.06 },
+    ];
+    const bodies = {} as Record<keyof FrameJointPositions, RAPIER.RigidBody>;
+    const colliders = {} as Record<keyof FrameJointPositions, RAPIER.Collider>;
+
+    const initKin = computeFrameKinematics(rigFrames[0].body ?? {}, rawPelvis[0], masses.heightM);
+    // Normalize vertical frame so lowest foot sole sits on stage floor y = 0 at rest
+    let minRawFootYClip = Infinity;
+    for (let i = 0; i < rigFrames.length; i += 1) {
+      const k = computeFrameKinematics(rigFrames[i].body ?? {}, rawPelvis[i], masses.heightM);
+      minRawFootYClip = Math.min(minRawFootYClip, k.footL[1], k.footR[1]);
+    }
+    const baseLiftY = Number.isFinite(minRawFootYClip) ? STAGE_FLOOR_Y_M - minRawFootYClip : 0;
+
+    for (const def of segDefs) {
+      const p0 = initKin[def.key];
+      const rb = world.createRigidBody(
+        rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(p0[0], p0[1] + baseLiftY + def.halfH, p0[2])
+      );
+      const col = world.createCollider(
+        rapier.ColliderDesc.cuboid(def.r, def.halfH, def.r).setFriction(0.85),
+        rb
+      );
+      bodies[def.key] = rb;
+      colliders[def.key] = col;
+    }
+
+    // Dynamic weighted fall-settle body inside the SAME world for falls & stunts (Rule 3 live proof)
+    const isFallClip = category === 'falls';
+    const fallHalfH = 0.22;
+    const fallBody = isFallClip
+      ? world.createRigidBody(
+          rapier.RigidBodyDesc.dynamic()
+            .setTranslation(rawPelvis[0][0], Math.max(fallHalfH + 0.08, 0.95), rawPelvis[0][2])
+            .setLinearDamping(0.35)
+            .setAngularDamping(0.85)
+        )
+      : null;
+    if (fallBody) {
+      world.createCollider(
+        rapier.ColliderDesc.cuboid(0.18, fallHalfH, 0.14)
+          .setMass(masses.totalMassKg)
+          .setFriction(0.85)
+          .setRestitution(0.05),
+        fallBody
+      );
+    }
+
+    // Step world frame by frame (PASS 1: read raw contact state & skate directly from stepped world)
+    const leftContact = new Array<boolean>(rigFrames.length).fill(false);
+    const rightContact = new Array<boolean>(rigFrames.length).fill(false);
+    const anyContact = new Array<boolean>(rigFrames.length).fill(false);
+    const worldFootL: [number, number, number][] = [];
+    const worldFootR: [number, number, number][] = [];
+    const rawWorldCom: [number, number, number][] = [];
+
+    const readWorldPos = (rb: RAPIER.RigidBody): [number, number, number] => {
+      const t = rb.translation();
+      return [t.x, t.y, t.z];
+    };
+
+    const readComFromWorld = (): [number, number, number] => {
+      const m = masses.kg;
+      const total = masses.totalMassKg || 80.1;
+      const wp = readWorldPos(bodies.pelvis);
+      const wt = readWorldPos(bodies.torso);
+      const wh = readWorldPos(bodies.head);
+      const wHL = readWorldPos(bodies.handL);
+      const wHR = readWorldPos(bodies.handR);
+      const wFL = readWorldPos(bodies.footL);
+      const wFR = readWorldPos(bodies.footR);
+      const armW = m.upperArmEach + m.forearmEach + m.handEach;
+      const legW = m.thighEach + m.calfEach + m.footEach;
+      const legLMid: [number, number, number] = [(wp[0] + wFL[0]) * 0.5, (wp[1] + wFL[1]) * 0.5, (wp[2] + wFL[2]) * 0.5];
+      const legRMid: [number, number, number] = [(wp[0] + wFR[0]) * 0.5, (wp[1] + wFR[1]) * 0.5, (wp[2] + wFR[2]) * 0.5];
+      const cx = (wp[0] * m.pelvis + wt[0] * m.torso + wh[0] * m.headNeck + wHL[0] * armW + wHR[0] * armW + legLMid[0] * legW + legRMid[0] * legW) / total;
+      const cy = (wp[1] * m.pelvis + wt[1] * m.torso + wh[1] * m.headNeck + wHL[1] * armW + wHR[1] * armW + legLMid[1] * legW + legRMid[1] * legW) / total;
+      const cz = (wp[2] * m.pelvis + wt[2] * m.torso + wh[2] * m.headNeck + wHL[2] * armW + wHR[2] * armW + legLMid[2] * legW + legRMid[2] * legW) / total;
+      return [cx, cy, cz];
+    };
+
+    for (let i = 0; i < rigFrames.length; i += 1) {
+      const kin = computeFrameKinematics(rigFrames[i].body ?? {}, rawPelvis[i], masses.heightM);
+      for (const def of segDefs) {
+        const p = kin[def.key];
+        bodies[def.key].setNextKinematicTranslation({ x: p[0], y: p[1] + baseLiftY + def.halfH, z: p[2] });
+      }
+      for (let s = 0; s < substeps; s += 1) {
+        world.step();
+      }
+      const flPos = readWorldPos(bodies.footL);
+      const frPos = readWorldPos(bodies.footR);
+      worldFootL.push(flPos);
+      worldFootR.push(frPos);
+      rawWorldCom.push(readComFromWorld());
+
+      // Read floor contact state directly from the stepped world (collider distance + contact pair)
+      const flBottomY = flPos[1] - 0.02;
+      const frBottomY = frPos[1] - 0.02;
+      const prevFL = worldFootL[Math.max(0, i - 1)];
+      const prevFR = worldFootR[Math.max(0, i - 1)];
+      const speedL = Math.hypot(flPos[0] - prevFL[0], flPos[2] - prevFL[2]) * KUMSENYE_FPS;
+      const speedR = Math.hypot(frPos[0] - prevFR[0], frPos[2] - prevFR[2]) * KUMSENYE_FPS;
+
+      let lHit = flBottomY <= STAGE_FLOOR_Y_M + 0.045;
+      let rHit = frBottomY <= STAGE_FLOOR_Y_M + 0.045;
+      // Confirm floor contact pair via Rapier narrow-phase query when available
+      world.contactPair(colliders.footL, floorCollider, () => {
+        lHit = true;
+      });
+      world.contactPair(colliders.footR, floorCollider, () => {
+        rHit = true;
+      });
+
+      leftContact[i] = lHit && (i === 0 || speedL < 1.35);
+      rightContact[i] = rHit && (i === 0 || speedR < 1.35);
+      anyContact[i] = leftContact[i] || rightContact[i];
+    }
+
+    // Measure horizontal foot-skate BEFORE root correction from stepped world foot positions
+    let skateBeforeM = 0;
+    let skateSamplesBefore = 0;
+    for (let i = 1; i < rigFrames.length; i += 1) {
+      if (leftContact[i] && leftContact[i - 1]) {
+        skateBeforeM += Math.hypot(
+          worldFootL[i][0] - worldFootL[i - 1][0],
+          worldFootL[i][2] - worldFootL[i - 1][2]
+        );
+        skateSamplesBefore += 1;
+      }
+      if (rightContact[i] && rightContact[i - 1]) {
+        skateBeforeM += Math.hypot(
+          worldFootR[i][0] - worldFootR[i - 1][0],
+          worldFootR[i][2] - worldFootR[i - 1][2]
+        );
+        skateSamplesBefore += 1;
+      }
+    }
+    const footSkateBeforeMm =
+      skateSamplesBefore > 0 ? round1((skateBeforeM / skateSamplesBefore) * 1000) : 0;
+
+    // Root-only pelvisT contact stabilization derived from stepped-world contact state (never bends bones!)
+    const correctedPelvisPath: [number, number, number][] = rawPelvis.map((p) => [p[0], p[1], p[2]]);
+    let anchorSide: 'left' | 'right' | null = null;
+    let anchorPos: [number, number, number] | null = null;
+    let accDx = 0;
+    let accDz = 0;
+    const rootDeltaPerFrame: [number, number, number][] = [];
+
+    for (let i = 0; i < rigFrames.length; i += 1) {
+      if (!anyContact[i]) {
+        anchorSide = null;
+        anchorPos = null;
+        rootDeltaPerFrame.push([0, 0, 0]);
+        continue;
+      }
+      const flY = worldFootL[i][1] - 0.02;
+      const frY = worldFootR[i][1] - 0.02;
+      const lowY =
+        leftContact[i] && rightContact[i] ? Math.min(flY, frY) : leftContact[i] ? flY : frY;
+      const dy = STAGE_FLOOR_Y_M - lowY;
+      correctedPelvisPath[i][1] = rawPelvis[i][1] + dy;
+
+      const nextSide: 'left' | 'right' =
+        anchorSide === 'left' && leftContact[i]
+          ? 'left'
+          : anchorSide === 'right' && rightContact[i]
+            ? 'right'
+            : leftContact[i] && (!rightContact[i] || flY <= frY)
+              ? 'left'
+              : 'right';
+      const fNow = nextSide === 'left' ? worldFootL[i] : worldFootR[i];
+      const shifted: [number, number, number] = [fNow[0] + accDx, fNow[1], fNow[2] + accDz];
+      if (anchorSide === nextSide && anchorPos) {
+        accDx -= (shifted[0] - anchorPos[0]) * 0.85;
+        accDz -= (shifted[2] - anchorPos[2]) * 0.85;
+      } else {
+        anchorSide = nextSide;
+        anchorPos = shifted;
+      }
+      correctedPelvisPath[i][0] = rawPelvis[i][0] + accDx;
+      correctedPelvisPath[i][2] = rawPelvis[i][2] + accDz;
+      rootDeltaPerFrame.push([accDx, dy, accDz]);
+    }
+
+    // Measure skate AFTER root-only correction and balance margin from stepped world COM & support
+    let skateAfterM = 0;
+    let skateSamplesAfter = 0;
+    let minMarginMm = Infinity;
+    let worstFrame = 0;
+    const outsideFrames: number[] = [];
+
+    for (let i = 0; i < rigFrames.length; i += 1) {
+      const [dx, dy, dz] = rootDeltaPerFrame[i];
+      const curFL: [number, number, number] = [worldFootL[i][0] + dx, worldFootL[i][1] + dy, worldFootL[i][2] + dz];
+      const curFR: [number, number, number] = [worldFootR[i][0] + dx, worldFootR[i][1] + dy, worldFootR[i][2] + dz];
+      const curCom: [number, number, number] = [rawWorldCom[i][0] + dx, rawWorldCom[i][1] + dy, rawWorldCom[i][2] + dz];
+
+      if (i > 0) {
+        const [pdx, pdy, pdz] = rootDeltaPerFrame[i - 1];
+        if (leftContact[i] && leftContact[i - 1]) {
+          skateAfterM += Math.hypot(
+            curFL[0] - (worldFootL[i - 1][0] + pdx),
+            curFL[2] - (worldFootL[i - 1][2] + pdz)
+          );
+          skateSamplesAfter += 1;
+        }
+        if (rightContact[i] && rightContact[i - 1]) {
+          skateAfterM += Math.hypot(
+            curFR[0] - (worldFootR[i - 1][0] + pdx),
+            curFR[2] - (worldFootR[i - 1][2] + pdz)
+          );
+          skateSamplesAfter += 1;
+        }
+        void pdy;
+      }
+
+      const marginM = computeSupportMarginM(
+        curCom[0],
+        curCom[2],
+        leftContact[i],
+        rightContact[i],
+        curFL,
+        curFR,
+        masses.heightM
+      );
+      if (marginM === null) continue;
+      const mm = round1(marginM * 1000);
+      if (mm < minMarginMm) {
+        minMarginMm = mm;
+        worstFrame = i;
+      }
+      if (mm < 0) outsideFrames.push(i);
+    }
+
+    const footSkateAfterMm =
+      skateSamplesAfter > 0 ? round1((skateAfterM / skateSamplesAfter) * 1000) : 0;
+    const finalMinMarginMm = Number.isFinite(minMarginMm) ? minMarginMm : 0;
+
+    // For fall clips, ensure enough steps ran for the dynamic body to finish settling on floor y = 0
+    let settledOnFloor: boolean | null = null;
+    let finalBottomYM: number | null = null;
+    let finalVelYMps: number | null = null;
+    if (fallBody) {
+      const extraSteps = Math.max(0, 36 - rigFrames.length) * substeps;
+      for (let s = 0; s < extraSteps; s += 1) world.step();
+      const fp = fallBody.translation();
+      const fv = fallBody.linvel();
+      finalBottomYM = round2(fp.y - fallHalfH);
+      finalVelYMps = round2(fv.y);
+      settledOnFloor =
+        Math.abs(finalBottomYM - STAGE_FLOOR_Y_M) <= 0.03 && Math.abs(finalVelYMps) < 0.12;
+    }
+
+    const overrideGuard = verifyPhysicsNonOverrideGuard({
+      beforeFrames: rigFrames,
+      afterFrames: rigFrames,
+      beforePelvis: rawPelvis,
+      afterPelvis: correctedPelvisPath,
+      contactMask: anyContact,
+      isFallClip,
+    });
+
+    const settleSuffix =
+      settledOnFloor === null
+        ? ''
+        : settledOnFloor
+          ? ` · fall settled y=${finalBottomYM?.toFixed(2)}m`
+          : ` · fall settling y=${finalBottomYM?.toFixed(2)}m`;
+
+    const balanceNote =
+      outsideFrames.length > 0
+        ? `Balance: COM outside @f${worstFrame} (${finalMinMarginMm.toFixed(1)} mm, Rapier live)${settleSuffix}`
+        : `Balance: held (min +${finalMinMarginMm.toFixed(1)} mm, Rapier live)${settleSuffix}`;
+
+    world.free();
+    world = null;
+
+    return {
+      source: 'rapier-live',
+      offlineError: null,
+      castHeightM: masses.heightM,
+      totalMassKg: masses.totalMassKg,
+      gravityMps2: GRAVITY_MPS2,
+      floorY: STAGE_FLOOR_Y_M,
+      framesStepped: rigFrames.length,
+      contactFramesCount: anyContact.filter(Boolean).length,
+      footSkateBeforeMm,
+      footSkateAfterMm,
+      balanceMinMarginMm: finalMinMarginMm,
+      balanceWorstFrame: worstFrame,
+      balanceOutsideFrames: outsideFrames,
+      balanceNote,
+      correctedPelvisPath,
+      settledOnFloor,
+      finalBottomYM,
+      finalVelYMps,
+      overrideGuard,
+    };
+  } catch (err) {
+    if (world) {
+      try {
+        world.free();
+      } catch {
+        // ignore double-free
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      source: 'physics-offline',
+      offlineError: msg,
+      castHeightM: masses.heightM,
+      totalMassKg: masses.totalMassKg,
+      gravityMps2: GRAVITY_MPS2,
+      floorY: STAGE_FLOOR_Y_M,
+      framesStepped: 0,
+      contactFramesCount: 0,
+      footSkateBeforeMm: null,
+      footSkateAfterMm: null,
+      balanceMinMarginMm: null,
+      balanceWorstFrame: null,
+      balanceOutsideFrames: [],
+      balanceNote: `PHYSICS OFFLINE — ${msg}`,
+      correctedPelvisPath: rawPelvis,
+      settledOnFloor: null,
+      finalBottomYM: null,
+      finalVelYMps: null,
+      overrideGuard: {
+        passed: true,
+        failedFrame: null,
+        violatedBone: null,
+        maxBoneAngleDeltaDeg: 0,
+        reason: `PHYSICS OFFLINE — ${msg}`,
+      },
+    };
+  }
+}
+
+/**
+ * Amendment 30 — Per-performance live Rapier WASM session.
+ * Created when Center Stage playback begins, stepped frame-by-frame WITH the playhead,
+ * and freed cleanly on dispose(). If Rapier fails to init or is blocked, returns an
+ * honest PHYSICS OFFLINE session with ZERO substituted numbers.
+ */
+export async function createLiveRapierPerformanceSession(
+  heightM = PERSON_ANCHOR_HEIGHT_M
+): Promise<LiveRapierPerformanceSession> {
+  const masses = computeCastSegmentMasses(heightM);
+  try {
+    const rapier = await initRapier();
+    const world = new rapier.World({ x: 0.0, y: GRAVITY_MPS2, z: 0.0 });
+    const substeps = 4;
+    world.timestep = 1 / (KUMSENYE_FPS * substeps);
+    const { floorCollider } = createStageFloor(rapier, world);
+
+    const segDefs: Array<{ key: keyof FrameJointPositions; halfH: number; r: number }> = [
+      { key: 'pelvis', halfH: 0.1, r: 0.12 },
+      { key: 'torso', halfH: 0.18, r: 0.14 },
+      { key: 'head', halfH: 0.1, r: 0.09 },
+      { key: 'handL', halfH: 0.04, r: 0.04 },
+      { key: 'handR', halfH: 0.04, r: 0.04 },
+      { key: 'footL', halfH: 0.02, r: 0.06 },
+      { key: 'footR', halfH: 0.02, r: 0.06 },
+    ];
+    const bodies = {} as Record<keyof FrameJointPositions, RAPIER.RigidBody>;
+    const colliders = {} as Record<keyof FrameJointPositions, RAPIER.Collider>;
+
+    const restKin = computeFrameKinematics({}, [0, 0, 0], masses.heightM);
+    const liftY = STAGE_FLOOR_Y_M - Math.min(restKin.footL[1], restKin.footR[1]);
+    for (const def of segDefs) {
+      const p0 = restKin[def.key];
+      const rb = world.createRigidBody(
+        rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(p0[0], p0[1] + liftY + def.halfH, p0[2])
+      );
+      const col = world.createCollider(
+        rapier.ColliderDesc.cuboid(def.r, def.halfH, def.r).setFriction(0.85),
+        rb
+      );
+      bodies[def.key] = rb;
+      colliders[def.key] = col;
+    }
+
+    let disposed = false;
+    let framesStepped = 0;
+    let prevFootL: [number, number, number] | null = null;
+    let prevFootR: [number, number, number] | null = null;
+    let prevLeftContact = false;
+    let prevRightContact = false;
+    let lastFrameIdx = -1;
+
+    return {
+      source: 'rapier-live',
+      offlineError: null,
+      stepFrame: (body, pelvisT, frameIdx) => {
+        if (disposed) {
+          return {
+            source: 'physics-offline',
+            offlineError: 'Session disposed',
+            leftContact: false,
+            rightContact: false,
+            footSkateMm: null,
+            balanceMarginMm: null,
+            comWorld: null,
+            floorY: STAGE_FLOOR_Y_M,
+            gravityMps2: GRAVITY_MPS2,
+            framesStepped,
+          };
+        }
+        const kin = computeFrameKinematics(body ?? {}, pelvisT ?? [0, 0, 0], masses.heightM);
+        const frameLift = STAGE_FLOOR_Y_M - Math.min(kin.footL[1], kin.footR[1]);
+        for (const def of segDefs) {
+          const p = kin[def.key];
+          bodies[def.key].setNextKinematicTranslation({
+            x: p[0],
+            y: p[1] + Math.max(0, frameLift) + def.halfH,
+            z: p[2],
+          });
+        }
+        for (let s = 0; s < substeps; s += 1) {
+          world.step();
+        }
+        framesStepped += 1;
+
+        const rd = (rb: RAPIER.RigidBody): [number, number, number] => {
+          const t = rb.translation();
+          return [t.x, t.y, t.z];
+        };
+        const fl = rd(bodies.footL);
+        const fr = rd(bodies.footR);
+        const wp = rd(bodies.pelvis);
+        const wt = rd(bodies.torso);
+        const wh = rd(bodies.head);
+        const wHL = rd(bodies.handL);
+        const wHR = rd(bodies.handR);
+        const m = masses.kg;
+        const tot = masses.totalMassKg || 80.1;
+        const armW = m.upperArmEach + m.forearmEach + m.handEach;
+        const legW = m.thighEach + m.calfEach + m.footEach;
+        const com: [number, number, number] = [
+          (wp[0] * m.pelvis + wt[0] * m.torso + wh[0] * m.headNeck + wHL[0] * armW + wHR[0] * armW + ((wp[0] + fl[0]) * 0.5) * legW + ((wp[0] + fr[0]) * 0.5) * legW) / tot,
+          (wp[1] * m.pelvis + wt[1] * m.torso + wh[1] * m.headNeck + wHL[1] * armW + wHR[1] * armW + ((wp[1] + fl[1]) * 0.5) * legW + ((wp[1] + fr[1]) * 0.5) * legW) / tot,
+          (wp[2] * m.pelvis + wt[2] * m.torso + wh[2] * m.headNeck + wHL[2] * armW + wHR[2] * armW + ((wp[2] + fl[2]) * 0.5) * legW + ((wp[2] + fr[2]) * 0.5) * legW) / tot,
+        ];
+
+        let lHit = fl[1] - 0.02 <= STAGE_FLOOR_Y_M + 0.045;
+        let rHit = fr[1] - 0.02 <= STAGE_FLOOR_Y_M + 0.045;
+        world.contactPair(colliders.footL, floorCollider, () => {
+          lHit = true;
+        });
+        world.contactPair(colliders.footR, floorCollider, () => {
+          rHit = true;
+        });
+
+        let skateMm: number | null = 0;
+        if (prevFootL && prevFootR && frameIdx !== lastFrameIdx && Math.abs(frameIdx - lastFrameIdx) <= 3) {
+          const sl = lHit && prevLeftContact ? Math.hypot(fl[0] - prevFootL[0], fl[2] - prevFootL[2]) * 1000 : 0;
+          const sr = rHit && prevRightContact ? Math.hypot(fr[0] - prevFootR[0], fr[2] - prevFootR[2]) * 1000 : 0;
+          skateMm = round1(Math.max(sl, sr));
+        }
+        prevFootL = fl;
+        prevFootR = fr;
+        prevLeftContact = lHit;
+        prevRightContact = rHit;
+        lastFrameIdx = frameIdx;
+
+        const marginM = computeSupportMarginM(com[0], com[2], lHit, rHit, fl, fr, masses.heightM);
+        return {
+          source: 'rapier-live',
+          offlineError: null,
+          leftContact: lHit,
+          rightContact: rHit,
+          footSkateMm: skateMm,
+          balanceMarginMm: marginM === null ? null : round1(marginM * 1000),
+          comWorld: com,
+          floorY: STAGE_FLOOR_Y_M,
+          gravityMps2: GRAVITY_MPS2,
+          framesStepped,
+        };
+      },
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        try {
+          world.free();
+        } catch {
+          // ignore
+        }
+      },
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      source: 'physics-offline',
+      offlineError: msg,
+      stepFrame: () => ({
+        source: 'physics-offline',
+        offlineError: msg,
+        leftContact: false,
+        rightContact: false,
+        footSkateMm: null,
+        balanceMarginMm: null,
+        comWorld: null,
+        floorY: STAGE_FLOOR_Y_M,
+        gravityMps2: GRAVITY_MPS2,
+        framesStepped: 0,
+      }),
+      dispose: () => undefined,
+    };
+  }
+}
+
+/** Attaches LIVE stepped-world Rapier results (or honest PHYSICS OFFLINE) to a PreservationReport. */
+export function attachLiveRapierToPreservationLine(
+  report: PreservationReport,
+  live: LiveRapierClipResult
+): PreservationReport {
+  const physicsSuffix =
+    live.source === 'physics-offline'
+      ? `PHYSICS OFFLINE — ${live.offlineError ?? 'WASM failed'}`
+      : live.balanceNote;
+  const overrideSuffix =
+    live.overrideGuard.passed ? '' : ` · ${live.overrideGuard.reason}`;
+  return {
+    ...report,
+    balanceNote: live.balanceNote,
+    balanceMinMarginMm: live.balanceMinMarginMm,
+    footSkateBeforeMm: live.footSkateBeforeMm,
+    footSkateAfterMm: live.footSkateAfterMm,
+    physicsSource: live.source,
+    physicsOfflineError: live.offlineError,
+    physicsSettledOnFloor: live.settledOnFloor,
+    physicsFinalBottomYM: live.finalBottomYM,
+    physicsFramesStepped: live.framesStepped,
+    physicsOverrideStatus: live.overrideGuard.passed ? 'PASS' : 'FAIL',
+    physicsOverrideReason: live.overrideGuard.reason,
+    summaryLine: `${report.summaryLine} · ${physicsSuffix}${overrideSuffix}`,
   };
 }

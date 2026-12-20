@@ -14,6 +14,11 @@ import { playUploadedAudioUrl, triggerCueAtPlayhead } from './lib/audioEngine';
 import { buildKumsenyeProjectJson } from './lib/checker';
 import { validatePerformanceOrFaceRig } from './lib/driver';
 import {
+  importMovesSeedFile,
+  restoreBrainFile,
+  validateBrainFile,
+} from './lib/brainFile';
+import {
   loadAllStageAssets,
   saveStageIdle,
   saveStageVSplat,
@@ -694,7 +699,33 @@ export default function App() {
           notify(`Loaded project “${proj.scene.title}”.`);
           return;
         }
-        notify('Unrecognized JSON schema. Expected kumsenye-project, kumsenye-behavior-library, kumsenye-mocap, kumsenye-performance, or kumsenye-face.');
+        if (parsed.app === 'kumsenye-brain') {
+          const check = validateBrainFile(parsed);
+          if (!check.ok) {
+            notify(check.error);
+            return;
+          }
+          const counts = await restoreBrainFile(check.brain, file.name);
+          notify(
+            `Restored brain "${check.brain.brainLabel}" — ${counts.trustedSeconds.toFixed(1)}s trusted (${counts.trustedClips} clips, ${counts.quarantinedCount} quarantined, DarkoNet ${counts.darkoNetVersion}).`
+          );
+          return;
+        }
+        if (parsed.app === 'kumsenye-moves') {
+          const res = await importMovesSeedFile(parsed, file.name);
+          if (!res.ok) {
+            notify(res.error);
+            return;
+          }
+          const shelves = Object.entries(res.shelfBreakdown)
+            .map(([k, v]) => `${k} ${v.toFixed(0)}s`)
+            .join(' · ');
+          notify(
+            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}.`
+          );
+          return;
+        }
+        notify('Unrecognized JSON schema. Expected kumsenye-brain, kumsenye-moves, kumsenye-project, kumsenye-behavior-library, kumsenye-mocap, kumsenye-performance, or kumsenye-face.');
       } catch {
         notify('Could not read JSON file.');
       }

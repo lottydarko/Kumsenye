@@ -119,8 +119,19 @@ async function createServer() {
         return;
       }
 
+      if (req.method === 'GET' && (!upstream.body || upstream.headers.get('content-length') === '0')) {
+        controller.abort();
+        res.status(502).json({
+          error: 'Archive mirror returned an empty 0-byte response.',
+        });
+        return;
+      }
+
+      const rawCt = upstream.headers.get('content-type') ?? '';
+      const resolvedCt =
+        !rawCt || /octet-stream/i.test(rawCt) ? 'video/mp4' : rawCt;
       res.status(upstream.status);
-      res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'video/mp4');
+      res.setHeader('Content-Type', resolvedCt);
       res.setHeader('Cache-Control', 'no-store');
       // Always advertise byte-range support so Chrome HTMLMediaElement seeks cleanly
       res.setHeader('Accept-Ranges', 'bytes');
@@ -249,7 +260,11 @@ async function createServer() {
       });
     }
 
+    const exactIaName = `${identifier.toLowerCase()}.ia.mp4`;
     choices.sort((a, b) => {
+      const aExact = a.name.toLowerCase() === exactIaName;
+      const bExact = b.name.toLowerCase() === exactIaName;
+      if (aExact !== bExact) return aExact ? -1 : 1;
       if (a.isIaMp4 !== b.isIaMp4) return a.isIaMp4 ? -1 : 1;
       const sa = a.sizeBytes > 0 ? a.sizeBytes : Number.MAX_SAFE_INTEGER;
       const sb = b.sizeBytes > 0 ? b.sizeBytes : Number.MAX_SAFE_INTEGER;
@@ -292,6 +307,15 @@ async function createServer() {
     }
   });
 
+  // Track active full (non-Range) GET downloads per client so only one runs at a time per client.
+  // HTTP Range requests and HEAD probes are exempt so HTMLMediaElement seeking never self-blocks.
+  const activeClientDownloads = new Set<string>();
+  const getClientKey = (req: express.Request): string => {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+    return req.ip || req.socket.remoteAddress || 'local';
+  };
+
   // Grab Fix Amendment endpoint: GET/HEAD /api/ia/<identifier>/<filename>
   // Resolves metadata server-side, prefers <identifier>.ia.mp4 else smallest .mp4,
   // follows redirects server-side, supports HTTP Range, and returns JSON errors.
@@ -325,6 +349,20 @@ async function createServer() {
       return;
     }
 
+    const rangeHeader =
+      typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const shouldLockClient = req.method === 'GET' && !rangeHeader;
+    const clientKey = getClientKey(req);
+    if (shouldLockClient) {
+      if (activeClientDownloads.has(clientKey)) {
+        res.status(429).json({
+          error: 'One Archive download at a time per client — wait for the current /api/ia download to finish.',
+        });
+        return;
+      }
+      activeClientDownloads.add(clientKey);
+    }
+
     const controller = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) controller.abort();
@@ -350,8 +388,6 @@ async function createServer() {
         return;
       }
 
-      const rangeHeader =
-        typeof req.headers.range === 'string' ? req.headers.range : undefined;
       const upstream = await fetchArchiveWithSafeRedirects(
         validated,
         rangeHeader,
@@ -373,8 +409,19 @@ async function createServer() {
         return;
       }
 
+      if (req.method === 'GET' && (!upstream.body || upstream.headers.get('content-length') === '0')) {
+        controller.abort();
+        res.status(502).json({
+          error: `Archive mirror returned an empty 0-byte response for ${identifier}/${chosen.name}.`,
+        });
+        return;
+      }
+
+      const rawCt = upstream.headers.get('content-type') ?? '';
+      const resolvedCt =
+        !rawCt || /octet-stream/i.test(rawCt) ? 'video/mp4' : rawCt;
       res.status(upstream.status);
-      res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'video/mp4');
+      res.setHeader('Content-Type', resolvedCt);
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Accept-Ranges', 'bytes');
       const contentLength = upstream.headers.get('content-length');
@@ -391,14 +438,22 @@ async function createServer() {
       const nodeStream = Readable.fromWeb(
         upstream.body as Parameters<typeof Readable.fromWeb>[0]
       );
-      nodeStream.on('error', (err) => {
-        if (!res.headersSent) {
-          res.status(502).json({ error: `Archive stream failed: ${err.message}` });
-        } else {
-          res.destroy(err);
-        }
+      await new Promise<void>((resolve) => {
+        const cleanup = () => {
+          resolve();
+        };
+        nodeStream.on('end', cleanup);
+        nodeStream.on('error', (err) => {
+          if (!res.headersSent) {
+            res.status(502).json({ error: `Archive stream failed: ${err.message}` });
+          } else {
+            res.destroy(err);
+          }
+          cleanup();
+        });
+        res.on('close', cleanup);
+        nodeStream.pipe(res);
       });
-      nodeStream.pipe(res);
     } catch (err) {
       if (controller.signal.aborted) return;
       const status = (err as { status?: number })?.status;
@@ -411,6 +466,9 @@ async function createServer() {
       }
     } finally {
       req.off('close', onClose);
+      if (shouldLockClient) {
+        activeClientDownloads.delete(clientKey);
+      }
     }
   };
   app.get(/^\/api\/ia\/[^/]+\/.+$/, handleIaByIdentifier);

@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Bone,
   CheckCircle2,
+  Download,
   Eye,
   Layers,
   Pause,
@@ -63,14 +64,33 @@ import {
   type RigRestSnapshot,
 } from '../lib/poseTracker';
 import {
+  BRAIN_CHANGED_EVENT,
+  downloadBrainFile,
+  exportFullBrainFile,
+  getEntryShelfTag,
+  importMovesSeedFile,
+  loadBrainMeta,
+  restoreBrainFile,
+  saveBrainMeta,
+  validateBrainFile,
+  type BrainActiveMeta,
+} from '../lib/brainFile';
+import {
   BRAIN_PURPOSE_LINE,
   computePreservationReport,
   formatEntryPreservationLine,
 } from '../lib/preservationEngine';
 import {
-  evaluateClipPhysics,
+  attachLiveRapierToPreservationLine,
+  createLiveRapierPerformanceSession,
+  evaluateClipWithLiveRapierWorld,
+  isRapierOfflineTestBlocked,
   PERSON_ANCHOR_HEIGHT_M,
+  RAPIER_OFFLINE_EVENT,
+  setRapierOfflineTestBlock,
   SKELETON_MODEL_OF_RECORD,
+  type LiveRapierFrameSample,
+  type LiveRapierPerformanceSession,
 } from '../lib/rapierPhysics';
 import type { BinaryAsset } from '../lib/stageAssetStore';
 import type {
@@ -155,6 +175,12 @@ export function CenterStageHome({
   );
   const [faultTestActive, setFaultTestActive] = useState(false);
   const [darkoNetState, setDarkoNetState] = useState<DarkoNetAutoState>(() => loadDarkoNetAutoState());
+  const [brainMeta, setBrainMeta] = useState<BrainActiveMeta>(() => loadBrainMeta());
+  const [brainImportError, setBrainImportError] = useState<string | null>(null);
+  const [rapierOfflineBlocked, setRapierOfflineBlocked] = useState<boolean>(() =>
+    isRapierOfflineTestBlocked()
+  );
+  const [liveRapierSample, setLiveRapierSample] = useState<LiveRapierFrameSample | null>(null);
   const [isPlaying, setIsPlaying] = useState(true);
   const [playheadFrame, setPlayheadFrame] = useState(0);
   const [showSkeleton, setShowSkeleton] = useState(false);
@@ -166,6 +192,28 @@ export function CenterStageHome({
     const onCont = () => setContainmentVerdicts(loadCastContainmentVerdicts());
     window.addEventListener(CAST_CONTAINMENT_EVENT, onCont);
     return () => window.removeEventListener(CAST_CONTAINMENT_EVENT, onCont);
+  }, []);
+
+  // Sync cross-tab / App-level Brain file restores & Rapier offline diagnostic toggle
+  useEffect(() => {
+    const onBrain = () => {
+      setBrainMeta(loadBrainMeta());
+      setContainmentVerdicts(loadCastContainmentVerdicts());
+      setDarkoNetState(loadDarkoNetAutoState());
+      setRigChecks(loadRigChecks());
+      void listSavedDances().then((list) => {
+        if (aliveRef.current) setEntries(list);
+      });
+    };
+    const onRapierToggle = () => {
+      setRapierOfflineBlocked(isRapierOfflineTestBlocked());
+    };
+    window.addEventListener(BRAIN_CHANGED_EVENT, onBrain);
+    window.addEventListener(RAPIER_OFFLINE_EVENT, onRapierToggle);
+    return () => {
+      window.removeEventListener(BRAIN_CHANGED_EVENT, onBrain);
+      window.removeEventListener(RAPIER_OFFLINE_EVENT, onRapierToggle);
+    };
   }, []);
 
   // TEACH drawer & automatic capture/scan/hunt pipeline (Amendment 26)
@@ -200,6 +248,8 @@ export function CenterStageHome({
   const autoHuntTimerRef = useRef<number | null>(null);
   const autoStartedEmptyRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const brainInputRef = useRef<HTMLInputElement | null>(null);
+  const rapierSessionRef = useRef<LiveRapierPerformanceSession | null>(null);
   const aliveRef = useRef(true);
   const seenHuntIdsRef = useRef<Set<string>>(new Set());
 
@@ -293,6 +343,56 @@ export function CenterStageHome({
     () => sampleStrungReelAtFrame(strungReel, playheadFrame),
     [strungReel, playheadFrame]
   );
+
+  // Exact shelf-tag seconds breakdown (preserves exercise / everyday from kumsenye-moves verbatim)
+  const shelfTotals = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const e of trustedEntries) {
+      const shelf = getEntryShelfTag(e);
+      totals[shelf] = Math.round(((totals[shelf] ?? 0) + getEntrySeconds(e)) * 10) / 10;
+    }
+    return totals;
+  }, [trustedEntries]);
+
+  // Amendment 30 — Live stepped Rapier WASM world created per performance & released on end/unmount
+  useEffect(() => {
+    let cancelled = false;
+    void createLiveRapierPerformanceSession(PERSON_ANCHOR_HEIGHT_M).then((session) => {
+      if (cancelled) {
+        session.dispose();
+        return;
+      }
+      rapierSessionRef.current?.dispose();
+      rapierSessionRef.current = session;
+      if (session.source === 'physics-offline') {
+        setLiveRapierSample({
+          source: 'physics-offline',
+          offlineError: session.offlineError,
+          leftContact: false,
+          rightContact: false,
+          footSkateMm: null,
+          balanceMarginMm: null,
+          comWorld: null,
+          floorY: 0,
+          gravityMps2: -9.81,
+          framesStepped: 0,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+      rapierSessionRef.current?.dispose();
+      rapierSessionRef.current = null;
+    };
+  }, [activeHead?.id, rapierOfflineBlocked]);
+
+  // Step the live Rapier world WITH the active performance frame
+  useEffect(() => {
+    const session = rapierSessionRef.current;
+    if (!session || !currentSample || scanActive) return;
+    const sample = session.stepFrame(currentSample.bodyPose, currentSample.pelvisT, playheadFrame);
+    setLiveRapierSample(sample);
+  }, [currentSample, playheadFrame, scanActive]);
 
   // Clamp playhead when reel length changes
   useEffect(() => {
@@ -395,8 +495,14 @@ export function CenterStageHome({
     []
   );
 
-  // One large glanceable state word (Amendment 18 Part 5)
+  // One large glanceable state word (Amendment 18 Part 5 + Amendment 29 Rule 3)
   const machineState = useMemo((): { word: MachineStateWord; reason: string } => {
+    if (entriesLoaded && entries.length === 0 && brainMeta.loadedFrom === 'none' && !isCapturing && !isChecking) {
+      return {
+        word: 'NEW BRAIN',
+        reason: 'no state loaded — drop a kumsenye-brain or kumsenye-moves file, or click TEACH',
+      };
+    }
     if (!activeVsplat || !sharedIdle) {
       const missing: string[] = [];
       if (!activeVsplat) missing.push(`${activeHead?.id ?? 'cast'}.vsplat`);
@@ -424,9 +530,17 @@ export function CenterStageHome({
     }
     return {
       word: 'READY',
-      reason: trustedEntries.length > 0 ? 'Paused · press Play or TEACH' : 'Drop a video or press TEACH to start learning',
+      reason:
+        trustedEntries.length > 0
+          ? `${brainMeta.brainLabel} · ${totalTrustedSeconds.toFixed(1)}s trusted · paused`
+          : 'Drop a video or press TEACH to start learning',
     };
   }, [
+    entriesLoaded,
+    entries.length,
+    brainMeta.loadedFrom,
+    brainMeta.brainLabel,
+    totalTrustedSeconds,
     activeVsplat,
     sharedIdle,
     activeHead?.id,
@@ -701,8 +815,8 @@ export function CenterStageHome({
           ...(pelvis.pelvisPositions[idx] ? { __pelvisT: pelvis.pelvisPositions[idx] } : {}),
         }));
 
-        // Amendment 27: Root-only foot-contact stabilization + COM balance & Hard Law guard
-        const physics = evaluateClipPhysics({
+        // Amendment 27 + Amendment 30: LIVE stepped Rapier WASM world per clip (never retired JS estimates!)
+        const livePhysics = await evaluateClipWithLiveRapierWorld({
           rigFrames: rawFrames,
           pelvisPath: pelvis.pelvisPositions,
           category: opts.category,
@@ -710,10 +824,10 @@ export function CenterStageHome({
         });
         const frames = rawFrames.map((f, idx) => ({
           ...f,
-          ...(physics.correctedPelvisPath[idx] ? { __pelvisT: physics.correctedPelvisPath[idx] } : {}),
+          ...(livePhysics.correctedPelvisPath[idx] ? { __pelvisT: livePhysics.correctedPelvisPath[idx] } : {}),
         }));
 
-        const preservation = computePreservationReport({
+        const basePreservation = computePreservationReport({
           rigFrames: frames,
           sourceFrames,
           movementErrorSw: null,
@@ -721,6 +835,7 @@ export function CenterStageHome({
           category: opts.category,
           castHeightM: PERSON_ANCHOR_HEIGHT_M,
         });
+        const preservation = attachLiveRapierToPreservationLine(basePreservation, livePhysics);
 
         const bones = collectPresentBones(frames);
         const cleanName = buildCleanDanceName(opts.title, 0, durationSec);
@@ -741,16 +856,18 @@ export function CenterStageHome({
           preservation,
           bestScore: null,
           status:
-            pelvis.pelvisPathBroken || !converted.bendCheck.passed || !physics.overrideGuard.passed
+            pelvis.pelvisPathBroken || !converted.bendCheck.passed || !livePhysics.overrideGuard.passed
               ? 'reference-only'
               : 'learned',
           learnedReason: pelvis.pelvisPathBroken
             ? 'Pelvis travel below full-body gate'
             : !converted.bendCheck.passed
               ? 'Bend-rule self-check failed'
-              : !physics.overrideGuard.passed
-                ? physics.overrideGuard.reason
-                : `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, skate ${physics.footSkateBeforeMm}→${physics.footSkateAfterMm}mm)`,
+              : !livePhysics.overrideGuard.passed
+                ? livePhysics.overrideGuard.reason
+                : livePhysics.source === 'physics-offline'
+                  ? `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, PHYSICS OFFLINE — ${livePhysics.offlineError})`
+                  : `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, skate ${livePhysics.footSkateBeforeMm}→${livePhysics.footSkateAfterMm}mm Rapier live)`,
           gains: buildDefaultGains(bones),
           rig: {
             app: 'kumsenye-mocap',
@@ -783,6 +900,13 @@ export function CenterStageHome({
 
         const autoCheck = evaluateClipAutoCheck(entry, activeRigCheck);
         await saveDanceEntry(entry);
+        if (loadBrainMeta().loadedFrom === 'none') {
+          saveBrainMeta({
+            loadedFrom: 'live-capture',
+            brainLabel: 'Live Capture Brain',
+            loadedAt: Date.now(),
+          });
+        }
         await reloadLibrary();
 
         const verdictText =
@@ -952,13 +1076,13 @@ export function CenterStageHome({
     };
   }, [autoHuntEnabled, userPausedAuto, isCapturing, isChecking, isTraining, handleHuntForMe]);
 
-  // Amendment 26 (HOME IS THE STRING): if app opens with zero trusted clips and cast+idle are ready,
-  // automatically begin capturing from Archive.org so the dashboard is never stagnant or fake.
+  // Amendment 29 Rule 3: Never auto-hunt silently over a NEW BRAIN — let the empty state announce itself.
   useEffect(() => {
     if (
       !entriesLoaded ||
       autoStartedEmptyRef.current ||
       userPausedAuto ||
+      !autoHuntEnabled ||
       trustedEntries.length > 0 ||
       !activeVsplat ||
       !sharedIdle ||
@@ -975,6 +1099,7 @@ export function CenterStageHome({
   }, [
     entriesLoaded,
     userPausedAuto,
+    autoHuntEnabled,
     trustedEntries.length,
     activeVsplat,
     sharedIdle,
@@ -983,10 +1108,79 @@ export function CenterStageHome({
     handleHuntForMe,
   ]);
 
+  // Amendment 29 — One-button Export of the entire Brain File
+  const handleExportBrain = useCallback(async () => {
+    try {
+      const loadedCastIds = cast.filter((c) => Boolean(sharedVsplats[c.id])).map((c) => c.id);
+      const brain = await exportFullBrainFile(activeHead?.id ?? 'lotty', loadedCastIds);
+      const fileName = downloadBrainFile(brain);
+      onNotify(
+        `Exported ${fileName} — ${totalTrustedSeconds.toFixed(1)}s trusted, ${brain.quarantine.length} quarantined, ${Object.keys(brain.containment).length} cast verdict(s), DarkoNet ${brain.darkonet.autoState.activeVersion}.`
+      );
+    } catch (err) {
+      onNotify(`Brain export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [cast, sharedVsplats, activeHead?.id, totalTrustedSeconds, onNotify]);
+
+  // Amendment 29 — Drop or pick a kumsenye-brain (wholesale restore) or kumsenye-moves (additive seed)
+  const handleImportBrainOrMovesFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        if (parsed?.app === 'kumsenye-moves') {
+          const res = await importMovesSeedFile(parsed, file.name, activeHead?.id ?? 'lotty');
+          if (!res.ok) {
+            setBrainImportError(res.error);
+            onNotify(res.error);
+            return;
+          }
+          setBrainImportError(null);
+          await reloadLibrary();
+          setBrainMeta(loadBrainMeta());
+          const shelves = Object.entries(res.shelfBreakdown)
+            .map(([k, v]) => `${k} ${v.toFixed(0)}s`)
+            .join(' · ');
+          onNotify(
+            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}.`
+          );
+          return;
+        }
+        const check = validateBrainFile(parsed);
+        if (!check.ok) {
+          setBrainImportError(check.error);
+          onNotify(check.error);
+          return;
+        }
+        const counts = await restoreBrainFile(check.brain, file.name);
+        setBrainImportError(null);
+        await reloadLibrary();
+        setContainmentVerdicts(loadCastContainmentVerdicts());
+        setDarkoNetState(loadDarkoNetAutoState());
+        setRigChecks(loadRigChecks());
+        setBrainMeta(loadBrainMeta());
+        if (counts.activeCastId) setActiveCastId(counts.activeCastId);
+        onNotify(
+          `Restored "${check.brain.brainLabel}" — ${counts.trustedSeconds.toFixed(1)}s trusted, ${counts.trustedClips} clips, ${counts.quarantinedCount} quarantined, DarkoNet ${counts.darkoNetVersion}.`
+        );
+      } catch (err) {
+        const msg = `Could not read JSON file: ${err instanceof Error ? err.message : String(err)}`;
+        setBrainImportError(msg);
+        onNotify(msg);
+      }
+    },
+    [activeHead?.id, reloadLibrary, onNotify]
+  );
+
   const handleStageDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setStageDragOver(false);
     const files = Array.from(e.dataTransfer.files);
+    const jsonFile = files.find((f) => /\.json$/i.test(f.name) || f.type === 'application/json');
+    if (jsonFile) {
+      void handleImportBrainOrMovesFile(jsonFile);
+      return;
+    }
     const videoFile = files.find((f) => f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name));
     if (videoFile) {
       handleLocalVideoFile(videoFile);
@@ -999,6 +1193,7 @@ export function CenterStageHome({
   };
 
   const stateWordColor: Record<MachineStateWord, string> = {
+    'NEW BRAIN': 'text-[#e09f3e]',
     PERFORMING: 'text-[#6ec382]',
     CAPTURING: 'text-[#5ea3d9]',
     CHECKING: 'text-[#e09f3e]',
@@ -1032,6 +1227,17 @@ export function CenterStageHome({
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) handleLocalVideoFile(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={brainInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportBrainOrMovesFile(f);
           e.target.value = '';
         }}
       />
@@ -1148,6 +1354,17 @@ export function CenterStageHome({
                   );
                 })}
               </div>
+              {Object.keys(shelfTotals).length > 0 && (
+                <div className="mt-2 px-2 pt-2 border-t border-white/6 flex flex-wrap gap-x-2 gap-y-0.5 font-mono-tabular text-[9px] text-[#8d94a0]">
+                  {Object.entries(shelfTotals)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([shelf, sec]) => (
+                      <span key={shelf}>
+                        {shelf} {sec.toFixed(0)}s
+                      </span>
+                    ))}
+                </div>
+              )}
             </div>
 
             {/* Compact Cast selector with per-cast RENDER-SPACE ✓/✗ (Amendment 23 Rule 2) */}
@@ -1160,12 +1377,21 @@ export function CenterStageHome({
                   const hasAsset = Boolean(sharedVsplats[c.id]);
                   const selected = c.id === activeHead?.id;
                   const cv = containmentVerdicts[c.id];
-                  const mark = !cv ? '·' : cv.renderSpaceOk ? '✓' : '✗';
-                  const markCls = !cv
-                    ? 'text-[#5e6572]'
-                    : cv.renderSpaceOk
-                      ? 'text-[#6ec382]'
-                      : 'text-[#f08080]';
+                  const hasAngles = Boolean(cv?.angles);
+                  const allOk =
+                    Boolean(
+                      cv?.contained &&
+                        cv?.angles?.front.ok &&
+                        cv?.angles?.profile.ok &&
+                        cv?.angles?.threeQuarter.ok
+                    );
+                  const mark = !cv || !hasAngles ? '·' : allOk ? '✓' : '✗';
+                  const markCls =
+                    !cv || !hasAngles
+                      ? 'text-[#5e6572]'
+                      : allOk
+                        ? 'text-[#6ec382]'
+                        : 'text-[#f08080]';
                   return (
                     <button
                       key={c.id}
@@ -1264,7 +1490,12 @@ export function CenterStageHome({
                     head={activeHead}
                     sample={
                       containmentVerdicts[activeHead.id] &&
-                      !containmentVerdicts[activeHead.id].renderSpaceOk &&
+                      !(
+                        containmentVerdicts[activeHead.id].contained &&
+                        containmentVerdicts[activeHead.id].angles?.front.ok &&
+                        containmentVerdicts[activeHead.id].angles?.profile.ok &&
+                        containmentVerdicts[activeHead.id].angles?.threeQuarter.ok
+                      ) &&
                       !faultTestActive &&
                       !xrayViewMode
                         ? NEUTRAL_FACE
@@ -1363,6 +1594,23 @@ export function CenterStageHome({
                   {activeHead?.name ?? 'Lotty'} · {totalTrustedSeconds.toFixed(1)}s trusted · solo motion only · 24-Bone Contract
                 </span>
               )}
+              {liveRapierSample && (
+                <span
+                  className={`text-[10px] ${
+                    liveRapierSample.source === 'physics-offline'
+                      ? 'text-[#f08080]'
+                      : 'text-[#6ec382]'
+                  }`}
+                >
+                  {liveRapierSample.source === 'physics-offline'
+                    ? `PHYSICS OFFLINE — ${liveRapierSample.offlineError ?? 'WASM failed'}`
+                    : `Rapier LIVE · skate ${liveRapierSample.footSkateMm?.toFixed(1) ?? '—'} mm · balance ${
+                        liveRapierSample.balanceMarginMm !== null
+                          ? `${liveRapierSample.balanceMarginMm >= 0 ? '+' : ''}${liveRapierSample.balanceMarginMm.toFixed(1)} mm`
+                          : 'airborne'
+                      } · floor y=${liveRapierSample.floorY.toFixed(1)} · ${liveRapierSample.gravityMps2} m/s²`}
+                </span>
+              )}
             </div>
           )}
         </main>
@@ -1385,6 +1633,50 @@ export function CenterStageHome({
             </div>
             <div className="text-[11px] text-[#8d94a0]">
               {trustedEntries.length} clip{trustedEntries.length === 1 ? '' : 's'} · {quarantinedEntries.length} quarantined
+            </div>
+            <div className="font-mono-tabular text-[9px] text-[#7f8694] truncate">
+              {brainMeta.loadedFrom === 'none'
+                ? 'NEW BRAIN — no state loaded'
+                : `${brainMeta.brainLabel} · ${totalTrustedSeconds.toFixed(1)}s`}
+            </div>
+            <div className="flex gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleExportBrain()}
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded bg-white/[0.06] px-2 py-1 text-[10px] font-medium text-[#cfd4dc] hover:bg-white/[0.12] cursor-pointer"
+              >
+                <Download className="h-3 w-3" />
+                Export Brain
+              </button>
+              <button
+                type="button"
+                onClick={() => brainInputRef.current?.click()}
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-[#e09f3e]/40 bg-[#e09f3e]/12 px-2 py-1 text-[10px] font-medium text-[#f3cb89] hover:bg-[#e09f3e]/22 cursor-pointer"
+              >
+                <Upload className="h-3 w-3" />
+                Import
+              </button>
+            </div>
+            {brainImportError && (
+              <div className="rounded border border-[#d46262]/40 bg-[#2e1212]/70 px-2 py-1 text-[10px] text-[#ffb0b0] leading-snug">
+                {brainImportError}
+              </div>
+            )}
+            <div className="flex items-center justify-between pt-1">
+              <span className="font-mono-tabular text-[9px] text-[#707784]">
+                {rapierOfflineBlocked ? 'Rapier: BLOCKED' : 'Rapier: LIVE'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRapierOfflineTestBlock(!rapierOfflineBlocked)}
+                className={`rounded px-1.5 py-0.5 text-[9px] font-medium cursor-pointer ${
+                  rapierOfflineBlocked
+                    ? 'bg-[#d46262]/25 text-[#ffb0b0] border border-[#d46262]/50'
+                    : 'bg-white/[0.05] text-[#989fab] hover:bg-white/[0.1]'
+                }`}
+              >
+                {rapierOfflineBlocked ? 'Restore WASM' : 'Offline Proof'}
+              </button>
             </div>
           </section>
 
@@ -1439,7 +1731,7 @@ export function CenterStageHome({
             )}
           </section>
 
-          {/* Amendment 23 — Dual POSE-SPACE / RENDER-SPACE containment per cast member */}
+          {/* Amendment 23 + 28 — Dual POSE-SPACE / 3-angle RENDER-SPACE containment per cast member */}
           <section className="space-y-2 border-t border-white/6 pt-4">
             <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
               <span>Containment</span>
@@ -1448,7 +1740,18 @@ export function CenterStageHome({
             {(() => {
               const cv = activeHead ? containmentVerdicts[activeHead.id] : undefined;
               const poseOk = cv?.poseSpaceOk ?? null;
-              const renderOk = cv?.renderSpaceOk ?? null;
+              const angles = cv?.angles;
+              const allContained = Boolean(
+                cv?.contained &&
+                  angles?.front.ok &&
+                  angles?.profile.ok &&
+                  angles?.threeQuarter.ok
+              );
+              const renderState: 'untested' | 'pass' | 'fail' =
+                !cv || !angles ? 'untested' : allContained ? 'pass' : 'fail';
+              const aMark = (ok?: boolean) => (ok === undefined ? '·' : ok ? '✓' : '✗');
+              const aCls = (ok?: boolean) =>
+                ok === undefined ? 'text-[#5e6572]' : ok ? 'text-[#6ec382]' : 'text-[#f08080]';
               return (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between font-mono-tabular text-[10px]">
@@ -1459,13 +1762,38 @@ export function CenterStageHome({
                   </div>
                   <div className="flex items-center justify-between font-mono-tabular text-[10px]">
                     <span className="text-[#8d94a0]">RENDER-SPACE</span>
-                    <span className={renderOk === null ? 'text-[#5e6572]' : renderOk ? 'text-[#6ec382]' : 'text-[#f08080]'}>
-                      {renderOk === null ? 'untested' : renderOk ? '✓ contained' : '✗ FAIL'}
+                    <span
+                      className={
+                        renderState === 'untested'
+                          ? 'text-[#5e6572]'
+                          : renderState === 'pass'
+                            ? 'text-[#6ec382]'
+                            : 'text-[#f08080]'
+                      }
+                    >
+                      {renderState === 'untested'
+                        ? 're-check needed'
+                        : renderState === 'pass'
+                          ? '✓ contained'
+                          : '✗ FAIL'}
                     </span>
                   </div>
-                  {cv && !cv.renderSpaceOk && (
+                  <div className="flex items-center justify-between font-mono-tabular text-[9px] pt-0.5 text-[#8d94a0]">
+                    <span className={aCls(angles?.front.ok)}>FRONT {aMark(angles?.front.ok)}</span>
+                    <span className="text-[#454b56]">·</span>
+                    <span className={aCls(angles?.profile.ok)}>PROFILE {aMark(angles?.profile.ok)}</span>
+                    <span className="text-[#454b56]">·</span>
+                    <span className={aCls(angles?.threeQuarter.ok)}>3/4 {aMark(angles?.threeQuarter.ok)}</span>
+                  </div>
+                  {cv?.incisorBehindLipMm != null && (
+                    <div className="font-mono-tabular text-[9px] text-[#7a8291]">
+                      incisors {cv.incisorBehindLipMm.toFixed(1)} mm behind lip
+                      {cv.seatSource === 'profile-fallback' ? ' (fallback seat)' : ''}
+                    </div>
+                  )}
+                  {cv && renderState === 'fail' && (
                     <div className="text-[10px] text-[#e6a4a4] leading-snug">
-                      {cv.worstReason} · jaw {cv.worstJawDeg.toFixed(1)}°, yaw {cv.worstHeadYawDeg}°
+                      {cv.worstReason} · jaw {cv.worstJawDeg.toFixed(1)}°
                     </div>
                   )}
                   {cv?.faultInjected && (
@@ -1474,17 +1802,24 @@ export function CenterStageHome({
                 </div>
               );
             })()}
-            {/* All 6 cast members listed individually */}
+            {/* All 6 cast members listed individually — never propagate one cast member's proof */}
             <div className="pt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono-tabular text-[9px]">
               {CAST_ORAL_IDS.map((cid) => {
                 const cv = containmentVerdicts[cid];
+                const hasAngles = Boolean(cv?.angles);
+                const ok = Boolean(
+                  cv?.contained &&
+                    cv?.angles?.front.ok &&
+                    cv?.angles?.profile.ok &&
+                    cv?.angles?.threeQuarter.ok
+                );
                 const label = cid === 'bank-teller' ? 'Teller' : cid[0].toUpperCase() + cid.slice(1);
                 return (
                   <span
                     key={cid}
-                    className={!cv ? 'text-[#5e6572]' : cv.renderSpaceOk ? 'text-[#6ec382]' : 'text-[#f08080]'}
+                    className={!cv || !hasAngles ? 'text-[#5e6572]' : ok ? 'text-[#6ec382]' : 'text-[#f08080]'}
                   >
-                    {label} {!cv ? '·' : cv.renderSpaceOk ? '✓' : '✗'}
+                    {label} {!cv || !hasAngles ? '·' : ok ? '✓' : '✗'}
                   </span>
                 );
               })}

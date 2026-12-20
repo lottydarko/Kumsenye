@@ -2,7 +2,11 @@ import type { BodyBoneEulerMap, BodyBoneName } from '../types/kumsenye';
 import { KUMSENYE_FPS } from '../types/kumsenye';
 import type { BehaviorCategoryId, PreservationReport, SavedDanceEntry, SourceTrackFrame } from '../types/danceBrain';
 import type { PoseLandmarkLike } from './poseTracker';
-import { attachPhysicsToPreservationLine, evaluateClipPhysics, PERSON_ANCHOR_HEIGHT_M } from './rapierPhysics';
+import {
+  attachLiveRapierToPreservationLine,
+  evaluateClipWithLiveRapierWorld,
+  PERSON_ANCHOR_HEIGHT_M,
+} from './rapierPhysics';
 
 /** Verbatim Brain purpose statement required across the Brain header and Viewer (Amendment 21). */
 export const BRAIN_PURPOSE_LINE =
@@ -224,21 +228,52 @@ export function computePreservationReport(params: {
     breathSynced,
     weakFlag,
     weakReasons,
+    physicsSource: 'unmeasured',
+    physicsOfflineError: null,
     summaryLine,
     faceImitationLine,
     measuredAt: Date.now(),
   };
 
-  const physics = evaluateClipPhysics({
-    rigFrames,
-    category,
-    heightM: castHeightM,
-  });
-  return attachPhysicsToPreservationLine(baseReport, physics);
+  // Amendment 30 Rule 1: evaluateClipPhysics JS estimates are RETIRED as the source
+  // of Preservation line physics numbers. Use computePreservationReportWithLiveRapier().
+  return baseReport;
 }
 
-/** Ensures any loaded SavedDanceEntry has an explicit preservation line or honest UNMEASURED marker. */
+/**
+ * Amendment 30 — Full Preservation Report backed by a real stepped Rapier WASM world.
+ * Surfaces PHYSICS OFFLINE + the real error with NO substituted numbers if the world cannot step.
+ */
+export async function computePreservationReportWithLiveRapier(params: {
+  rigFrames: Array<{ t: number; body: BodyBoneEulerMap; __pelvisT?: [number, number, number] }>;
+  sourceLandmarks?: (PoseLandmarkLike[] | null | undefined)[];
+  sourceFrames?: SourceTrackFrame[];
+  movementErrorSw: number | null;
+  facingErrorDeg?: number;
+  breathSynced?: boolean;
+  faceImitationLine?: string;
+  category?: BehaviorCategoryId;
+  castHeightM?: number;
+}): Promise<PreservationReport> {
+  const baseReport = computePreservationReport(params);
+  const live = await evaluateClipWithLiveRapierWorld({
+    rigFrames: params.rigFrames,
+    category: params.category,
+    heightM: params.castHeightM ?? PERSON_ANCHOR_HEIGHT_M,
+  });
+  return attachLiveRapierToPreservationLine(baseReport, live);
+}
+
+/** Ensures any loaded SavedDanceEntry has an explicit preservation line or honest PHYSICS OFFLINE / UNMEASURED marker. */
 export function formatEntryPreservationLine(entry: SavedDanceEntry): string {
-  if (entry.preservation?.summaryLine) return entry.preservation.summaryLine;
-  return 'PRESERVATION — UNMEASURED (legacy clip; re-score in Behavior Brain)';
+  const p = entry.preservation;
+  if (!p?.summaryLine) {
+    return 'PRESERVATION — UNMEASURED (legacy clip; re-score in Behavior Brain)';
+  }
+  if (p.physicsSource === 'physics-offline') {
+    const err = p.physicsOfflineError ?? 'Rapier WASM unavailable';
+    const baseWithoutBalance = p.summaryLine.split(' · Balance:')[0].split(' · PHYSICS OFFLINE')[0];
+    return `${baseWithoutBalance} · PHYSICS OFFLINE — ${err}`;
+  }
+  return p.summaryLine;
 }

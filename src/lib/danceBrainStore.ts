@@ -217,6 +217,45 @@ export async function deleteSequenceEntry(id: string): Promise<void> {
   }
 }
 
+export async function replaceAllDances(entries: SavedDanceEntry[]): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(DANCES_STORE, 'readwrite');
+    const store = tx.objectStore(DANCES_STORE);
+    store.clear();
+    for (const entry of entries) store.put(entry);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Failed to restore library clips'));
+  });
+  db.close();
+}
+
+export async function replaceAllSequences(entries: ActionSequenceEntry[]): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(SEQUENCES_STORE, 'readwrite');
+    const store = tx.objectStore(SEQUENCES_STORE);
+    store.clear();
+    for (const entry of entries) store.put(entry);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Failed to restore sequences'));
+  });
+  db.close();
+}
+
+export async function replaceAllLogs(entries: TrainingRoundLog[]): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(LOGS_STORE, 'readwrite');
+    const store = tx.objectStore(LOGS_STORE);
+    store.clear();
+    for (const entry of entries) store.add(entry);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Failed to restore training logs'));
+  });
+  db.close();
+}
+
 /** Exports the entire Behavior Brain database (rigs, sequences, scores, logs — NO video blobs). */
 export async function exportLibraryBundle(): Promise<BehaviorLibraryExportFile> {
   const [dances, sequences, logs] = await Promise.all([
