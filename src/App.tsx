@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
+import { DanceBrain } from './components/DanceBrain';
 import { HeadsLibrary } from './components/HeadsLibrary';
 import { MocapStudio } from './components/MocapStudio';
+import { OralStudio } from './components/OralStudio';
 import { TimelineRoom } from './components/TimelineRoom';
 import { SEED_CAST, SEED_RIGS, SEED_SCENE } from './data/seedProject';
 import { playUploadedAudioUrl, triggerCueAtPlayhead } from './lib/audioEngine';
 import { buildKumsenyeProjectJson } from './lib/checker';
-import { validateFaceRigFile } from './lib/driver';
+import { validatePerformanceOrFaceRig } from './lib/driver';
+import {
+  loadAllStageAssets,
+  saveStageIdle,
+  saveStageVSplat,
+  type BinaryAsset,
+} from './lib/stageAssetStore';
+import type { BehaviorLibraryExportFile, KumsenyeMocapRigFile } from './types/danceBrain';
 import type {
   DialogueClip,
   HeadLandmarks,
@@ -68,6 +77,8 @@ export default function App() {
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [audioMuted, setAudioMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [sharedVsplats, setSharedVsplats] = useState<Record<string, BinaryAsset>>({});
+  const [sharedIdle, setSharedIdle] = useState<BinaryAsset | null>(null);
 
   const lastTriggeredFrameRef = useRef<number>(-1);
   const toastTimerRef = useRef<number | null>(null);
@@ -93,6 +104,107 @@ export default function App() {
       // Ignore quota issues silently
     }
   }, [scene, rigs, landmarkOverrides]);
+
+  // Load persisted Pinoc .vsplat binaries & standing-idle.glb shared across Mocap + Dance Brain
+  useEffect(() => {
+    let alive = true;
+    loadAllStageAssets().then(({ vsplats, idle }) => {
+      if (!alive) return;
+      if (Object.keys(vsplats).length > 0) setSharedVsplats(vsplats);
+      if (idle) setSharedIdle(idle);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleIngestStageFiles = useCallback(
+    async (files: File[]) => {
+      const vsplatCast = SEED_CAST.filter((c) => c.kind === 'vsplat');
+      const nextVSplats: Record<string, BinaryAsset> = {};
+      let nextIdle: BinaryAsset | null = null;
+      const names: string[] = [];
+
+      for (const file of files) {
+        if (/\.vsplat$/i.test(file.name)) {
+          const buffer = await file.arrayBuffer();
+          const lower = file.name.toLowerCase();
+          const matched =
+            vsplatCast.find((c) => {
+              const idDash = c.id.toLowerCase();
+              const idUnder = idDash.replace(/-/g, '_');
+              return lower.includes(idDash) || lower.includes(idUnder);
+            })?.id ?? (files.length === 1 ? 'sevan' : null);
+          if (matched) {
+            const asset = { name: file.name, buffer };
+            nextVSplats[matched] = asset;
+            names.push(`${file.name} → ${matched}`);
+            void saveStageVSplat(matched, asset);
+          }
+        } else if (/\.glb$/i.test(file.name)) {
+          const buffer = await file.arrayBuffer();
+          nextIdle = { name: file.name, buffer };
+          names.push(file.name);
+          void saveStageIdle(nextIdle);
+        }
+      }
+
+      if (Object.keys(nextVSplats).length > 0) {
+        setSharedVsplats((prev) => ({ ...prev, ...nextVSplats }));
+      }
+      if (nextIdle) {
+        setSharedIdle(nextIdle);
+      }
+      if (names.length > 0) {
+        notify(`Saved stage assets: ${names.join(', ')}`);
+      }
+    },
+    [notify]
+  );
+
+  const handleSendDanceToTimeline = useCallback(
+    (rig: KumsenyeMocapRigFile, score: number | null) => {
+      const id = `rig-dance-${Date.now().toString(36)}`;
+      const entry: RigLibraryEntry = {
+        id,
+        label: rig.name,
+        source: 'dance-brain',
+        note: `Dance Brain (${rig.source.framing}, ${rig.frames.length}f @ 24 fps${score !== null ? `, ${score.toFixed(3)} SW` : ''})`,
+        data: {
+          app: 'kumsenye-face',
+          version: 1,
+          fps: 24,
+          frames: rig.frames.map(() => ({ jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 })),
+        },
+      };
+      setRigs((prev) => [entry, ...prev]);
+      const targetTrack = scene.tracks.find((t) => t.kind === 'dialogue') ?? scene.tracks[0];
+      const clipId = `dance-${Date.now().toString(36)}`;
+      const clip: DialogueClip = {
+        id: clipId,
+        trackId: targetTrack.id,
+        kind: 'dialogue',
+        label: `Dance · ${rig.name}`,
+        transcript: `Dance Brain rig (${rig.bones.length} bones, ${rig.source.framing}${score !== null ? `, ${score.toFixed(3)} SW` : ''}).`,
+        castId: 'sevan',
+        rigId: id,
+        startFrame: Math.max(0, Math.min(scene.durationFrames - 24, playheadFrame)),
+        durationFrames: Math.min(scene.durationFrames, Math.max(24, rig.frames.length)),
+        trimInFrame: 0,
+        gainDb: 0,
+      };
+      setScene((prev) => ({
+        ...prev,
+        durationFrames: Math.max(prev.durationFrames, clip.startFrame + clip.durationFrames),
+        clips: [...prev.clips, clip],
+      }));
+      setSelectedClipId(clipId);
+      setPlayheadFrame(clip.startFrame);
+      setTab('timeline');
+      notify(`Loaded "${rig.name}" into Timeline Room.`);
+    },
+    [notify, playheadFrame, scene.durationFrames, scene.tracks]
+  );
 
   const handleUpdateLandmarks = useCallback((castId: string, next: HeadLandmarks | null) => {
     setLandmarkOverrides((prev) => {
@@ -343,22 +455,24 @@ export default function App() {
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
-        const validation = validateFaceRigFile(parsed);
-        if (!validation.ok || !validation.normalized) {
+        const validation = validatePerformanceOrFaceRig(parsed);
+        if (!validation.ok || !validation.faceRig) {
           notify(`Invalid rig JSON: ${validation.errors[0]}`);
           return;
         }
-        const cleanLabel = file.name.replace(/\.kumsenye-face\.json$|\.json$/i, '') || 'imported_rig';
+        const cleanLabel =
+          file.name.replace(/\.kumsenye-(performance|face)\.json$|\.json$/i, '') || 'imported_rig';
         const id = `rig-imp-${Date.now().toString(36)}`;
         const entry: RigLibraryEntry = {
           id,
           label: cleanLabel,
           source: 'imported-json',
-          note:
-            validation.warnings.length > 0
+          note: validation.performanceRig
+            ? `Imported combined performance (${validation.faceRig.frames.length}f @ 24 fps).`
+            : validation.warnings.length > 0
               ? `Imported (${validation.warnings[0]})`
-              : `Imported ${validation.normalized.frames.length}f @ 24 fps.`,
-          data: validation.normalized,
+              : `Imported ${validation.faceRig.frames.length}f @ 24 fps.`,
+          data: validation.faceRig,
         };
         setRigs((prev) => [entry, ...prev]);
         if (bindToClipId) {
@@ -379,8 +493,58 @@ export default function App() {
       try {
         const text = await file.text();
         const parsed = JSON.parse(text) as Record<string, unknown>;
-        if (parsed.app === 'kumsenye-face') {
+        if (
+          parsed.app === 'kumsenye-face' ||
+          parsed.app === 'kumsenye-performance' ||
+          parsed.app === 'kumsenye-mocap'
+        ) {
           await importRigJson(file);
+          return;
+        }
+        if (parsed.app === 'kumsenye-behavior-library') {
+          const bundle = parsed as unknown as BehaviorLibraryExportFile;
+          const imported: RigLibraryEntry[] = [];
+          for (const d of bundle.dances ?? []) {
+            const rigFile = d.rig;
+            if (!rigFile || !Array.isArray(rigFile.frames)) continue;
+            imported.push({
+              id: `rig-lib-${d.id}`,
+              label: d.name,
+              source: 'dance-brain',
+              note: `Behavior Brain (${d.category ?? 'dance'}, ${d.framing}, ${rigFile.frames.length}f @ 24 fps${d.bestScore !== null ? `, ${d.bestScore.toFixed(3)} SW` : ''})`,
+              data: {
+                app: 'kumsenye-face',
+                version: 1,
+                fps: 24,
+                frames: rigFile.frames.map(() => ({ jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 })),
+              },
+            });
+          }
+          for (const s of bundle.sequences ?? []) {
+            if (s.flagged || !s.rig || !Array.isArray(s.rig.frames)) continue;
+            imported.push({
+              id: `rig-seq-${s.id}`,
+              label: `Seq · ${s.name}`,
+              source: 'dance-brain',
+              note: `Action Sequence (${s.clipNames.length} clips, ${s.totalFrames}f @ 24 fps, ${s.pelvisTravelMeters.toFixed(2)}m travel)`,
+              data: {
+                app: 'kumsenye-face',
+                version: 1,
+                fps: 24,
+                frames: s.rig.frames.map(() => ({ jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 })),
+              },
+            });
+          }
+          if (imported.length === 0) {
+            notify('Library bundle contained no clean rigs to import.');
+            return;
+          }
+          setRigs((prev) => {
+            const existingIds = new Set(prev.map((r) => r.id));
+            const fresh = imported.filter((r) => !existingIds.has(r.id));
+            return [...fresh, ...prev];
+          });
+          notify(`Imported ${imported.length} rig(s) from Behavior Brain library into Timeline Room.`);
           return;
         }
         if (parsed.app === 'kumsenye-project') {
@@ -451,7 +615,7 @@ export default function App() {
           notify(`Loaded project “${proj.scene.title}”.`);
           return;
         }
-        notify('Unrecognized JSON schema. Expected kumsenye-project or kumsenye-face.');
+        notify('Unrecognized JSON schema. Expected kumsenye-project, kumsenye-behavior-library, kumsenye-mocap, kumsenye-performance, or kumsenye-face.');
       } catch {
         notify('Could not read JSON file.');
       }
@@ -479,6 +643,8 @@ export default function App() {
 
   const navItems: { key: WorkspaceTab; label: string }[] = [
     { key: 'mocap', label: 'Mocap' },
+    { key: 'brain', label: 'Behavior Brain' },
+    { key: 'oral', label: 'Oral' },
     { key: 'timeline', label: 'Timeline' },
     { key: 'heads', label: 'Heads' },
   ];
@@ -527,7 +693,7 @@ export default function App() {
       {/* Main Open Workspace */}
       <main
         className={
-          tab === 'mocap'
+          tab === 'mocap' || tab === 'oral' || tab === 'brain'
             ? 'w-full flex-1'
             : 'mx-auto w-full max-w-[1380px] flex-1 px-6 py-6'
         }
@@ -571,6 +737,9 @@ export default function App() {
             selectedDialogueLabel={selectedDialogue?.label ?? null}
             landmarkOverrides={landmarkOverrides}
             onUpdateLandmarks={handleUpdateLandmarks}
+            sharedVsplatFiles={sharedVsplats}
+            sharedIdleFile={sharedIdle}
+            onIngestStageFiles={handleIngestStageFiles}
             onSaveRigToLibrary={(entry, bindToSelected, audio) => {
               setRigs((prev) => [entry, ...prev]);
               if (bindToSelected && selectedDialogue) {
@@ -592,6 +761,19 @@ export default function App() {
             }}
           />
         )}
+
+        {tab === 'brain' && (
+          <DanceBrain
+            cast={SEED_CAST}
+            vsplatFiles={sharedVsplats}
+            idleFile={sharedIdle}
+            onIngestStageFiles={handleIngestStageFiles}
+            onSendDanceToTimeline={handleSendDanceToTimeline}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === 'oral' && <OralStudio onNotify={notify} />}
 
         {tab === 'heads' && (
           <HeadsLibrary

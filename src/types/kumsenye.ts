@@ -54,6 +54,19 @@ export interface FullLipFrame extends FaceFrame {
   mouthFunnel?: number;
   mouthPress?: number;
   mouthRoll?: number;
+  mouthRollUpper?: number;
+  mouthRollLower?: number;
+  mouthShrugUpper?: number;
+  mouthShrugLower?: number;
+  mouthUpperUp?: number;
+  mouthLowerDown?: number;
+  mouthStretchLeft?: number;
+  mouthStretchRight?: number;
+  tongueOut?: number;
+  cheekPuff?: number;
+  jawForward?: number;
+  isRestingFace?: boolean;
+  restConfidence?: number;
   mouthShape?: string;
 }
 
@@ -62,6 +75,56 @@ export interface FullLipRigFile {
   version: 2;
   fps: 24;
   frames: FullLipFrame[];
+}
+
+/** Exact body bone names verified against Pinoc VIGGCHAR rigBoneNames (fingers/toes left to idle clip). */
+export const BODY_TRACKED_BONES = [
+  'root',
+  'pelvis',
+  'spine_01',
+  'spine_02',
+  'spine_03',
+  'spine_04',
+  'spine_05',
+  'neck_01',
+  'neck_02',
+  'head',
+  'clavicle_l',
+  'upperarm_l',
+  'lowerarm_l',
+  'hand_l',
+  'clavicle_r',
+  'upperarm_r',
+  'lowerarm_r',
+  'hand_r',
+  'thigh_l',
+  'calf_l',
+  'foot_l',
+  'thigh_r',
+  'calf_r',
+  'foot_r',
+] as const;
+
+export type BodyBoneName = (typeof BODY_TRACKED_BONES)[number];
+
+/** Rest-relative local Euler XYZ degrees per tracked body bone (only bones tracked that frame are present). */
+export type BodyBoneEulerMap = Partial<Record<BodyBoneName, [number, number, number]>>;
+
+export type BodyFraming = 'none' | 'waist-up' | 'full';
+
+/** Single 24 fps frame of a combined face + body performance rig. */
+export interface PerformanceFrame {
+  face: FaceFrame;
+  body: BodyBoneEulerMap;
+  audio?: string | null;
+}
+
+/** Combined performance rig format: one camera take = face + body + audio, one file. */
+export interface PerformanceRigFile {
+  app: 'kumsenye-performance';
+  version: 1;
+  fps: 24;
+  frames: PerformanceFrame[];
 }
 
 export interface HeadLandmarks {
@@ -84,7 +147,8 @@ export interface RigLibraryEntry {
     | 'authored-envelope'
     | 'live-recorded'
     | 'webcam-mocap'
-    | 'audio-lipsync';
+    | 'audio-lipsync'
+    | 'dance-brain';
   note: string;
   data: FaceRigFile;
 }
@@ -281,4 +345,4 @@ export interface CheckResult {
   evidence: string;
 }
 
-export type WorkspaceTab = 'timeline' | 'mocap' | 'heads' | 'rigs' | 'proof';
+export type WorkspaceTab = 'timeline' | 'mocap' | 'brain' | 'oral' | 'heads' | 'rigs' | 'proof';

@@ -358,6 +358,160 @@ export function validateFaceRigFile(raw: unknown): RigValidationResult {
   };
 }
 
+export interface PerformanceValidationResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  faceRig?: FaceRigFile;
+  performanceRig?: import('../types/kumsenye').PerformanceRigFile;
+}
+
+/**
+ * Validates either a combined kumsenye-performance v1 file OR a legacy kumsenye-face v1 file.
+ * Existing face-only rig files continue to load seamlessly.
+ */
+export function validatePerformanceOrFaceRig(raw: unknown): PerformanceValidationResult {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, errors: ['Payload must be a JSON object.'], warnings: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.app === 'kumsenye-face') {
+    const faceRes = validateFaceRigFile(raw);
+    return {
+      ok: faceRes.ok,
+      errors: faceRes.errors,
+      warnings: faceRes.warnings,
+      faceRig: faceRes.normalized,
+    };
+  }
+  if (obj.app === 'kumsenye-mocap') {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    if (obj.version !== 1) errors.push(`Expected version 1, got ${String(obj.version)}.`);
+    if (obj.fps !== KUMSENYE_FPS) warnings.push(`Expected fps ${KUMSENYE_FPS}; got ${String(obj.fps)}.`);
+    if (!Array.isArray(obj.frames) || obj.frames.length === 0) {
+      errors.push('frames must be a non-empty array.');
+      return { ok: false, errors, warnings };
+    }
+    const faceFrames: FaceFrame[] = [];
+    const perfFrames: import('../types/kumsenye').PerformanceFrame[] = [];
+    for (let i = 0; i < obj.frames.length; i += 1) {
+      const f = obj.frames[i] as Record<string, unknown>;
+      const bodyOut: import('../types/kumsenye').BodyBoneEulerMap = {};
+      if (f && typeof f === 'object' && f.body && typeof f.body === 'object') {
+        for (const [k, v] of Object.entries(f.body as Record<string, unknown>)) {
+          if (
+            Array.isArray(v) &&
+            v.length === 3 &&
+            v.every((n) => typeof n === 'number' && Number.isFinite(n))
+          ) {
+            bodyOut[k as import('../types/kumsenye').BodyBoneName] = [
+              Number(v[0]),
+              Number(v[1]),
+              Number(v[2]),
+            ];
+          }
+        }
+      }
+      const neutralFace: FaceFrame = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 };
+      faceFrames.push(neutralFace);
+      perfFrames.push({ face: neutralFace, body: bodyOut, audio: null });
+    }
+    if (errors.length > 0) return { ok: false, errors, warnings };
+    return {
+      ok: true,
+      errors,
+      warnings,
+      faceRig: { app: 'kumsenye-face', version: 1, fps: 24, frames: faceFrames },
+      performanceRig: { app: 'kumsenye-performance', version: 1, fps: 24, frames: perfFrames },
+    };
+  }
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (obj.app !== 'kumsenye-performance') {
+    errors.push(
+      `Expected app "kumsenye-performance", "kumsenye-mocap", or "kumsenye-face", received ${JSON.stringify(obj.app)}.`
+    );
+  }
+  if (obj.version !== 1) {
+    errors.push(`Expected version 1, received ${JSON.stringify(obj.version)}.`);
+  }
+  if (obj.fps !== KUMSENYE_FPS) {
+    errors.push(`Expected fps ${KUMSENYE_FPS}, received ${JSON.stringify(obj.fps)}.`);
+  }
+  if (!Array.isArray(obj.frames) || obj.frames.length === 0) {
+    errors.push('frames must be a non-empty array of { face, body, audio }.');
+    return { ok: false, errors, warnings };
+  }
+
+  const faceFrames: FaceFrame[] = [];
+  const perfFrames: import('../types/kumsenye').PerformanceFrame[] = [];
+  for (let i = 0; i < obj.frames.length; i += 1) {
+    const f = obj.frames[i] as Record<string, unknown>;
+    if (!f || typeof f !== 'object' || !f.face || typeof f.face !== 'object') {
+      errors.push(`Frame ${i} missing face object.`);
+      break;
+    }
+    const fc = f.face as Record<string, unknown>;
+    const jawOpen = Number(fc.jawOpen);
+    const mouthWide = Number(fc.mouthWide);
+    const browRaise = Number(fc.browRaise);
+    const blink = Number(fc.blink);
+    if (![jawOpen, mouthWide, browRaise, blink].every((v) => Number.isFinite(v))) {
+      errors.push(`Frame ${i} has non-finite face channel.`);
+      break;
+    }
+    const face: FaceFrame = {
+      jawOpen: round2(Math.max(0, jawOpen)),
+      mouthWide: round2(clamp01(mouthWide)),
+      browRaise: round2(clamp01(browRaise)),
+      blink: round2(clamp01(blink)),
+    };
+    const bodyOut: import('../types/kumsenye').BodyBoneEulerMap = {};
+    if (f.body && typeof f.body === 'object') {
+      for (const [k, v] of Object.entries(f.body as Record<string, unknown>)) {
+        if (
+          Array.isArray(v) &&
+          v.length === 3 &&
+          v.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ) {
+          bodyOut[k as import('../types/kumsenye').BodyBoneName] = [
+            Number(v[0]),
+            Number(v[1]),
+            Number(v[2]),
+          ];
+        }
+      }
+    }
+    faceFrames.push(face);
+    perfFrames.push({
+      face,
+      body: bodyOut,
+      audio: typeof f.audio === 'string' ? f.audio : f.audio === null ? null : undefined,
+    });
+  }
+
+  if (errors.length > 0) return { ok: false, errors, warnings };
+  return {
+    ok: true,
+    errors,
+    warnings,
+    faceRig: {
+      app: 'kumsenye-face',
+      version: 1,
+      fps: 24,
+      frames: faceFrames,
+    },
+    performanceRig: {
+      app: 'kumsenye-performance',
+      version: 1,
+      fps: 24,
+      frames: perfFrames,
+    },
+  };
+}
+
+
 /** Deterministic speech-envelope builder for authoring kumsenye-face rig JSON clips. */
 export function buildSpeechEnvelopeRig(opts: {
   durationFrames: number;
