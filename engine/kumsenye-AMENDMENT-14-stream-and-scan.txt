@@ -1,0 +1,48 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 14: STREAM & SCAN (seeding must be VISIBLE)
+Paste this into the SAME Kumsenye Studio project, after the master amendment.
+One change only: when the app seeds / grabs / tracks a video, you can WATCH it work.
+
+THE PROBLEM (Lotty, Dec 20, 2026)
+During seeding the videos are not visible. The app downloads and tracks in the
+dark — no picture, no skeleton, no proof anything is scanning. A station you
+cannot watch is a station you cannot trust.
+
+THE FIX — STREAM & SCAN VIEW
+1. Every item being seeded gets a LIVE PLAYER in the Seed panel: a <video>
+   element STREAMING the file straight from Archive.org (the direct mirror
+   URL or relay URL built in §0 — do not wait for a full download to show
+   picture), muted, playsinline, with a canvas locked exactly over it.
+2. The canvas draws the SKELETON (33 landmarks + pose connections) from the
+   SAME tracking pass, in real time, as frames are processed — the overlay
+   moves with the video while it scans. Never track a whole file before the
+   first paint: process in chunks (12 frames), draw the latest skeleton,
+   yield so the panel repaints, repeat.
+3. On the player, live readouts: item title, current time / frame number,
+   % scanned, live detection %, and a status line — STREAMING / TRACKING /
+   KEPT / REJECTED with the measured reason the moment it is known.
+4. When a scan finishes, the verdict lands ON the player as a badge
+   (KEPT — 12s walking, 96.1% det / REJECTED — cut at 00:41) and the item
+   moves to its list with the badge kept.
+5. If the stream cannot start, show the actual relay error on the player —
+   never a blank or silent panel — and fall back to a blob URL from the
+   downloaded file as soon as the §0 download lands, then keep scanning.
+6. Same view for a manual single-item Grab, and for the Library: clicking
+   any learned clip plays it back WITH its skeleton overlay, so any clip
+   can be eyeballed against its label at any time.
+
+Builder's Notes
+- Video src = the resolved stream URL from §0 (direct mirror URL first,
+  corsproxy.io relay second, allorigins /raw third). crossOrigin="anonymous"
+  where the host allows; if the canvas would taint, draw landmarks only —
+  the landmark coordinates come from the tracker, not the pixels, so the
+  overlay works regardless.
+- The skeleton drawn must be the tracker's actual per-frame output for the
+  frame on screen — no interpolated decoration, no fake playback. If the
+  tracker has no detection for a frame, draw nothing for that frame and
+  let the detection % fall — the honesty is the feature.
+- Do not change: the §0 grab fix, the license filter, the single-download
+  mutex, gates, or any other section of the master amendment. This
+  amendment only makes the existing stations visible.
+- Proof it works: seed one known item (e.g. Exercise1949) and screenshot
+  the panel mid-scan — video frame visible, skeleton drawn over the
+  person, % scanned between 1% and 99%, detection % live.
