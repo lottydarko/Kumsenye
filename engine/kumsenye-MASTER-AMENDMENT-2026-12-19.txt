@@ -784,3 +784,82 @@ A7. DATA FACTORY FIRST BATCH: 9 pairs / 4,320 frames from the
     reading ~1.5 — inside the real distribution); the factory flag
     is a per-pair relative proxy (99th percentile); the app computes
     the true FK-based flag.
+
+================================================================
+ADDENDUM 3 — THE THREE IDEAS, WHISPER, LONG-VIDEO MODE
+(Lotty, Dec 19, 2026: "make everything tonight")
+================================================================
+
+9. THE GRAFT — repair by competition. Section (h)'s repair ladder
+gains a step between re-solve and blind interpolation: for each
+questionable frame, THREE candidate repairs are computed —
+(i) temporal interpolation, (ii) the predictor's prior (section 6),
+(iii) the ensemble's second-estimator re-track (section f.1) — each
+scored against the nearest clean frames on both sides (position +
+velocity continuity); the winner is written and the audit log records
+WHICH method won per frame. Method win-rates per clip appear on the
+Brain Panel audit strip. A method that stops winning gets its
+win-rate shown, not hidden — the graft is a referee, not a favorite.
+
+10. CONFIDENCE VOICE — DarkoNet (and the hand-written converter,
+    using its audit signals) outputs per-bone confidence; on the
+    Stage, bones below the confidence threshold render AMBER on the
+    performing character, live during playback and scrub. The Frame
+    Lab compare view shows the same amber on the skeleton overlay.
+    Purpose, in Lotty's terms: see the engine doubt while you can
+    still re-shoot the take. Threshold is a stated setting (default:
+    the confidence value at which the benchmark's per-bone error
+    doubles vs that bone's median — recomputed per model version).
+
+11. MIRROR MODE — a capture protocol built into the Record flow:
+    for each action, the app prompts TWO takes — Take A "clean"
+    (front-on, full body, plain background: the label take) and
+    Take B "messy" (turns, occlusions, exits/entries: the corruption
+    take). Both are stored as a linked pair entry; the data factory
+    contract treats a Mirror pair as a first-class training pair
+    source (A = label reference, B = input, audit runs on both).
+    Shoot-day checklist in the Record view: tape line on the floor
+    (2 m measured, for true scale), second camera slot (optional,
+    any phone — when present, its track is stored as the ensemble's
+    second view), one hard front light. Nothing in Mirror Mode is
+    required to record normally; it is a guided lane, not a gate.
+
+12. WHISPER PLUG-IN SLOT — speech is a pipeline input. The timeline
+    accepts an optional transcript track: word-level timestamps from
+    a local Whisper-class model (faster-whisper / whisper.cpp class,
+    runs offline; the app loads a transcript JSON in the documented
+    format {words:[{w, t0, t1}]} produced by the companion tool, or
+    runs the vendored model where the runtime allows). Transcript
+    words anchor the dialogue timeline (engine law: dialogue with
+    scattered SFX/music) and drive the face contract's mouth timing
+    as a PRIOR — the face tracker still measures the actual mouth;
+    where they disagree, the tracker wins and the disagreement is
+    shown in the Frame Lab. No cloud transcription. No transcript =
+    no change to existing behavior.
+
+13. LONG-VIDEO MODE (Lotty will test with a longer video): the
+    whole pipeline — Track, Convert, Facing Solver, Audit, Graft,
+    Calibrate, Brain Panel charts — must work on LONG sources
+    (30+ minutes) without loading the entire clip into memory or a
+    single render:
+    (a) CHUNKED PROCESSING: sources are processed in 20 s chunks
+        with 1 s overlap; chunk results are stitched on the shared
+        frames (overlap disagreement above the compare's trust floor
+        flags the seam as questionable, audit ladder applies).
+    (b) STREAMING STORAGE: tracks/rigs/audits are stored per-chunk
+        (IndexedDB records keyed by chunk index) — never one giant
+        object; the library entry is an index + per-chunk pointers.
+    (c) PROGRESS + RESUME: every stage shows chunk progress on the
+        Brain Panel; an interrupted run resumes from the last
+        completed chunk (the Seed run's background-proofing —
+        Wake Lock + keep-alive — applies unchanged).
+    (d) PANEL ON LONG CLIPS: per-frame charts render decimated
+        (min/max envelope per pixel column) with click-to-zoom into
+        any 20 s window at full resolution; audit strip aggregates
+        per chunk with the worst chunk named.
+    (e) BENCHMARK HONESTY: the standing benchmark stays the 20 s
+        aerobics segment; long-video support is verified by a
+        stated long test (the full Exercise and Health film once
+        grabbed) whose chunk seams and total audit are reported —
+        long mode is "supported" only when that test's report
+        exists in the app, not before.
