@@ -1,0 +1,112 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 30: RAPIER LIVE
+Paste into the SAME Kumsenye Studio project, after Amendment 29.
+Evidence: the Dec 20, 2026 inventory check of this app copy —
+Rapier is installed and its proofs are real, but in live
+operation the physics engine never runs.
+
+THE GAP — NAME IT EXACTLY
+Rapier is in the dependencies and the WASM world genuinely
+steps — but ONLY inside the fall simulator, and the fall
+simulator's ONLY caller is a human pressing the "Run 4 Live
+Rapier Proofs" button in Blueprints Sheet 04. The automatic
+path — the path every clip actually travels when it is checked
+and performed — never instantiates a Rapier world and never
+steps one. Its physics numbers come from plain JavaScript
+kinematics wearing Rapier's name.
+Amendment 27's four proofs were real button-presses. But a
+physics engine that only wakes when a person presses a proof
+button is a demonstration, not a system. In live operation,
+Rapier does nothing. This amendment makes it live.
+
+THE FIX — THE WORLD STEPS WITH EVERY PERFORMANCE
+- When a clip is checked or performed through the AUTOMATIC
+  path, a Rapier world steps with it: one world per
+  performance, floor at y = 0, gravity −9.81 m/s², the cast
+  member's segment masses from the 1.90 m anchor
+  (computeCastSegmentMasses — Amendment 27's masses,
+  unchanged).
+- Ground contact, the balance margin (centre of mass over the
+  support), and fall-settling are READ FROM THE STEPPED WORLD
+  — its contacts, its body positions — not computed in
+  parallel by JavaScript estimates.
+- The world is created when the performance starts, stepped
+  frame by frame WITH the performance, and released when it
+  ends. It is part of the pipeline, not a side room.
+
+RULE 1 — NO DOUBLE BOOKKEEPING
+- evaluateClipPhysics' JavaScript estimates are RETIRED as
+  the source of the Preservation line's physics numbers. The
+  line's Balance note and foot-skate figures must come from
+  the stepped world.
+- If the world cannot step — the WASM failed to load, init
+  threw, the world could not be created — the Preservation
+  line says PHYSICS OFFLINE and shows the real error. It
+  NEVER silently falls back to the JS estimates while still
+  labeling them Rapier. No fake numbers, no borrowed name.
+- The JS math may remain in the codebase as a diagnostic
+  cross-check, clearly labeled as an estimate wherever it is
+  shown. It is never the source of a reported number.
+
+RULE 2 — THE HARD LAW RUNS LIVE
+- Amendment 27's hard law stands, unchanged: physics NEVER
+  rewrites a captured performance. Contact correction moves
+  the root only; it never bends a captured joint.
+- The non-override guard (verifyPhysicsNonOverrideGuard)
+  runs in the LIVE path too, not only in the proof. A would-be
+  override during live operation is caught and reported as
+  FAIL with the joint named — exactly as the proof reports
+  it. A live FAIL is shown, never swallowed.
+
+RULE 3 — THE PROOF BUTTONS STAY, AS DIAGNOSTICS
+- The Sheet 04 proofs remain, unchanged, as diagnostics.
+  Their expected results do not move.
+- This amendment ADDS live proof (see Builder's Notes): the
+  engine demonstrating itself inside the automatic path,
+  where every real clip travels.
+
+Builder's Notes
+- Frozen, do not touch: Amendment 27's skeleton model of
+  record and segment masses, the four Sheet 04 proofs and
+  their expected results, Amendments 14–29, the Oral Builder
+  teeth canon (Amendment 16 freeze), GAIN 2.0, the 24-bone
+  rig contract. This amendment changes WHEN Rapier runs —
+  always, in the pipeline — not WHAT it computes.
+- Wiring: the automatic callers (the preservation pass and
+  the centre-stage performance path — today they call only
+  evaluateClipPhysics) gain a stepped-world pass: build the
+  world from the performing member's segment masses, add the
+  floor collider at y = 0, step once per performed frame at
+  the performance's own frame rate, read contacts / COM /
+  settled positions from the world, feed those values to the
+  Preservation line. The fall simulator's world code
+  (init, world construction, stepping) is the reference
+  implementation — reuse it; do not fork a second physics
+  dialect.
+- Foot-skate from the world: skate is measured on the world's
+  contact state — a foot in contact whose horizontal travel
+  exceeds the contact tolerance is skate, in millimetres,
+  from world positions. The Balance note is the world's COM
+  projection against the support polygon of the contacting
+  feet, in millimetres. Both numbers state their source:
+  the stepped world.
+- Offline honesty: wrap world creation and stepping so any
+  failure surfaces as PHYSICS OFFLINE + the caught error's
+  own message on the Preservation line, and the performance
+  continues WITHOUT physics numbers rather than with
+  substituted ones.
+- Proof it works — LIVE, through the automatic path:
+  (1) One full clip played through the automatic path with
+  the physics readout live on screen — foot-skate in mm and
+  balance margin in mm, both from the stepped world.
+  (2) A comparison table: the same clip's physics numbers
+  from the stepped world beside the retired JS estimates,
+  differences shown — the table is the record of what the
+  estimates were worth.
+  (3) One fall settling through the AUTOMATIC path (not the
+  Sheet 04 button): the falling member settles on the floor
+  at y = 0, settled = true, driven by the live world.
+  (4) The offline demonstration: with the WASM load blocked,
+  the Preservation line reads PHYSICS OFFLINE with the real
+  error and shows NO physics numbers — proof the honesty
+  rule is enforced, not just written.
+  A claim of "Rapier live" without (1) and (4) is NOT PROVEN.
