@@ -1,0 +1,63 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 15: FACE FIT + TONGUE REST
+Paste into the SAME Kumsenye Studio project, after Amendment 14.
+Scope: the Mocap Test Face view only — orientation, position, scale, fitting,
+and the tongue. Nothing else changes.
+
+THE DEFECTS (from Lotty's screenshots, Dec 20, 2026, 9:10–9:11 AM PT)
+1. FITTING: the head is over-zoomed and cropped — at cycle frames the face
+   fills past the frame edges (eyes at the top edge, chin cut). In the
+   closest frame the mouth assembly (teeth + tongue) renders DETACHED from
+   the face, floating at bottom-right at the wrong scale.
+2. TONGUE: the tongue clips INTO the bottom teeth. At rest it should REST —
+   lying on the floor of the mouth, behind the lower teeth — never passing
+   through tooth geometry in any frame.
+
+FIX 1 — FIT THE HEAD, LOCK THE FRAME
+- Default Test Face framing: whole head + neck + top of shoulders visible,
+  head centered, with clear margin on all four sides at EVERY point of the
+  test cycle. The cycle must never push the face out of frame.
+- One fixed camera for the test cycle. No auto-zoom, no drift, no reframing
+  mid-cycle. (Manual orbit/zoom by the user stays allowed; a "Reset View"
+  returns to this framing.)
+- The head, the oral assembly (upper teeth, lower teeth, tongue), and every
+  facial element share ONE transform — same parent, same scale, same
+  position. If the head scales or moves, the mouth moves with it, exactly.
+  A detached or differently-scaled mouth is a failed build.
+
+FIX 2 — TONGUE RESTS, NEVER CLIPS
+- Define a REST POSE for the tongue: jaw at neutral, tongue lying on the
+  floor of the mouth, tip behind the lower front teeth, touching nothing.
+  This rest pose is the tongue's pose whenever no speech/test value is
+  actively driving it — including frame 0 and every return to neutral in
+  the test cycle.
+- HARD RULE, every frame, driven or not: tongue geometry may not intersect
+  lower-teeth geometry. Clamp in this order: (a) tongue follows the jaw —
+  when the jaw opens (FACIAL_C_Jaw, local Z, negative opens, −15° cap),
+  the tongue base rides DOWN with the floor of the mouth; (b) tongue tip
+  stays behind the lower incisors; (c) tongue body stays above the
+  floor-of-mouth line and below the upper teeth. If a driven value would
+  push the tongue through the teeth, the tongue stops at contact — the
+  teeth win.
+- During the jaw/lip test cycle specifically: jaw opens → tongue rests on
+  the lowered floor, visible in the mouth, clear of the bottom teeth;
+  jaw closes → tongue returns to the rest pose. No frame of the cycle may
+  show tongue-through-teeth.
+
+Builder's Notes
+- Frozen, do not touch: jaw = FACIAL_C_Jaw + FACIAL_C_LowerLipRotation,
+  local Z, negative opens, 0–12° working range, −15° cap; lip corners
+  FACIAL_L/R_LipCorner ∓7 mm; blink = FACIAL_L/R_EyelidUpperA/B;
+  GAIN 2.0. Drive via armature.poseModifier only.
+- Find the tongue's own bones in the rig (the FACIAL_* tongue chain) and
+  drive/clamp those — do not scale or reposition the whole oral assembly
+  to fake the fix; the teeth stay where the head puts them.
+- The clamp is a pose-space limit applied AFTER the drive values and
+  BEFORE render, every frame, so it also protects future speech data,
+  not just this test cycle.
+- Proof it works: three stills from the test cycle — (1) neutral: head
+  fully in frame with margin, mouth closed, tongue invisible at rest;
+  (2) jaw at max open (−12° to −15°): tongue resting on the floor of the
+  mouth, clear gap or clean contact with NO intersection through the
+  bottom teeth; (3) the closest-zoom frame from the old build re-shot at
+  the new framing: mouth assembly attached, inside the face, same scale.
+  Any still showing tongue-through-teeth or a detached mouth = not done.
