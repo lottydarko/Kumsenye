@@ -1,0 +1,113 @@
+FRAGMENT 5 OF 10 — Kumsenye Full Compile v2. Paste into the SAME Studio assistant chat, in order 1→10. Do NOT build yet — more fragments follow. Reply only: FRAGMENT 5 RECEIVED.
+
+KUMSENYE — FOLLOW-UP AMENDMENT 14: STREAM & SCAN (seeding must be VISIBLE)
+Paste this into the SAME Kumsenye Studio project, after the master amendment.
+One change only: when the app seeds / grabs / tracks a video, you can WATCH it work.
+
+THE PROBLEM (Lotty, Dec 20, 2026)
+During seeding the videos are not visible. The app downloads and tracks in the
+dark — no picture, no skeleton, no proof anything is scanning. A station you
+cannot watch is a station you cannot trust.
+
+THE FIX — STREAM & SCAN VIEW
+1. Every item being seeded gets a LIVE PLAYER in the Seed panel: a <video>
+   element STREAMING the file straight from Archive.org (the direct mirror
+   URL or relay URL built in §0 — do not wait for a full download to show
+   picture), muted, playsinline, with a canvas locked exactly over it.
+2. The canvas draws the SKELETON (33 landmarks + pose connections) from the
+   SAME tracking pass, in real time, as frames are processed — the overlay
+   moves with the video while it scans. Never track a whole file before the
+   first paint: process in chunks (12 frames), draw the latest skeleton,
+   yield so the panel repaints, repeat.
+3. On the player, live readouts: item title, current time / frame number,
+   % scanned, live detection %, and a status line — STREAMING / TRACKING /
+   KEPT / REJECTED with the measured reason the moment it is known.
+4. When a scan finishes, the verdict lands ON the player as a badge
+   (KEPT — 12s walking, 96.1% det / REJECTED — cut at 00:41) and the item
+   moves to its list with the badge kept.
+5. If the stream cannot start, show the actual relay error on the player —
+   never a blank or silent panel — and fall back to a blob URL from the
+   downloaded file as soon as the §0 download lands, then keep scanning.
+6. Same view for a manual single-item Grab, and for the Library: clicking
+   any learned clip plays it back WITH its skeleton overlay, so any clip
+   can be eyeballed against its label at any time.
+
+Builder's Notes
+- Video src = the resolved stream URL from §0 (direct mirror URL first,
+  corsproxy.io relay second, allorigins /raw third). crossOrigin="anonymous"
+  where the host allows; if the canvas would taint, draw landmarks only —
+  the landmark coordinates come from the tracker, not the pixels, so the
+  overlay works regardless.
+- The skeleton drawn must be the tracker's actual per-frame output for the
+  frame on screen — no interpolated decoration, no fake playback. If the
+  tracker has no detection for a frame, draw nothing for that frame and
+  let the detection % fall — the honesty is the feature.
+- Do not change: the §0 grab fix, the license filter, the single-download
+  mutex, gates, or any other section of the master amendment. This
+  amendment only makes the existing stations visible.
+- Proof it works: seed one known item (e.g. Exercise1949) and screenshot
+  the panel mid-scan — video frame visible, skeleton drawn over the
+  person, % scanned between 1% and 99%, detection % live.
+KUMSENYE — FOLLOW-UP AMENDMENT 15: FACE FIT + TONGUE REST
+Paste into the SAME Kumsenye Studio project, after Amendment 14.
+Scope: the Mocap Test Face view only — orientation, position, scale, fitting,
+and the tongue. Nothing else changes.
+
+THE DEFECTS (from Lotty's screenshots, Dec 20, 2026, 9:10–9:11 AM PT)
+1. FITTING: the head is over-zoomed and cropped — at cycle frames the face
+   fills past the frame edges (eyes at the top edge, chin cut). In the
+   closest frame the mouth assembly (teeth + tongue) renders DETACHED from
+   the face, floating at bottom-right at the wrong scale.
+2. TONGUE: the tongue clips INTO the bottom teeth. At rest it should REST —
+   lying on the floor of the mouth, behind the lower teeth — never passing
+   through tooth geometry in any frame.
+
+FIX 1 — FIT THE HEAD, LOCK THE FRAME
+- Default Test Face framing: whole head + neck + top of shoulders visible,
+  head centered, with clear margin on all four sides at EVERY point of the
+  test cycle. The cycle must never push the face out of frame.
+- One fixed camera for the test cycle. No auto-zoom, no drift, no reframing
+  mid-cycle. (Manual orbit/zoom by the user stays allowed; a "Reset View"
+  returns to this framing.)
+- The head, the oral assembly (upper teeth, lower teeth, tongue), and every
+  facial element share ONE transform — same parent, same scale, same
+  position. If the head scales or moves, the mouth moves with it, exactly.
+  A detached or differently-scaled mouth is a failed build.
+
+FIX 2 — TONGUE RESTS, NEVER CLIPS
+- Define a REST POSE for the tongue: jaw at neutral, tongue lying on the
+  floor of the mouth, tip behind the lower front teeth, touching nothing.
+  This rest pose is the tongue's pose whenever no speech/test value is
+  actively driving it — including frame 0 and every return to neutral in
+  the test cycle.
+- HARD RULE, every frame, driven or not: tongue geometry may not intersect
+  lower-teeth geometry. Clamp in this order: (a) tongue follows the jaw —
+  when the jaw opens (FACIAL_C_Jaw, local Z, negative opens, −15° cap),
+  the tongue base rides DOWN with the floor of the mouth; (b) tongue tip
+  stays behind the lower incisors; (c) tongue body stays above the
+  floor-of-mouth line and below the upper teeth. If a driven value would
+  push the tongue through the teeth, the tongue stops at contact — the
+  teeth win.
+- During the jaw/lip test cycle specifically: jaw opens → tongue rests on
+  the lowered floor, visible in the mouth, clear of the bottom teeth;
+  jaw closes → tongue returns to the rest pose. No frame of the cycle may
+  show tongue-through-teeth.
+
+Builder's Notes
+- Frozen, do not touch: jaw = FACIAL_C_Jaw + FACIAL_C_LowerLipRotation,
+  local Z, negative opens, 0–12° working range, −15° cap; lip corners
+  FACIAL_L/R_LipCorner ∓7 mm; blink = FACIAL_L/R_EyelidUpperA/B;
+  GAIN 2.0. Drive via armature.poseModifier only.
+- Find the tongue's own bones in the rig (the FACIAL_* tongue chain) and
+  drive/clamp those — do not scale or reposition the whole oral assembly
+  to fake the fix; the teeth stay where the head puts them.
+- The clamp is a pose-space limit applied AFTER the drive values and
+  BEFORE render, every frame, so it also protects future speech data,
+  not just this test cycle.
+- Proof it works: three stills from the test cycle — (1) neutral: head
+  fully in frame with margin, mouth closed, tongue invisible at rest;
+  (2) jaw at max open (−12° to −15°): tongue resting on the floor of the
+  mouth, clear gap or clean contact with NO intersection through the
+  bottom teeth; (3) the closest-zoom frame from the old build re-shot at
+  the new framing: mouth assembly attached, inside the face, same scale.
+  Any still showing tongue-through-teeth or a detached mouth = not done.

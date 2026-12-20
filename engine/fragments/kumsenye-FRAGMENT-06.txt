@@ -1,0 +1,168 @@
+FRAGMENT 6 OF 10 — Kumsenye Full Compile v2. Paste into the SAME Studio assistant chat, in order 1→10. Do NOT build yet — more fragments follow. Reply only: FRAGMENT 6 RECEIVED.
+
+KUMSENYE — FOLLOW-UP AMENDMENT 16: ORAL MOUNT, SEATING + TOOTH FREEZE
+Paste into the SAME Kumsenye Studio project, after Amendment 15.
+Scope: how the teeth/tongue MOUNT to the head and where they SIT. The teeth
+themselves do not change — Lotty loves them ("they're beautiful").
+
+THE DEFECT (profile screenshot, Dec 20, 2026, 9:16 AM PT)
+Head in profile, mouth closed — and the teeth render as a dark strip ON the
+lip line, poking through the lips, outside the mouth. The oral assembly is
+not seated inside the head and is not riding the head/jaw correctly. In
+front view it looked fine; in profile it is exposed: wrong mount, wrong seat.
+
+PART 1 — FREEZE THE TEETH (canon lock, do this first)
+These exact Oral Builder settings are CANON for Lotty. Do not regenerate,
+re-preset, or "improve" them in this or any future build:
+- 28 sculpted teeth, Arch Preset: Natural
+- Enamel Finish: Natural Ivory · Gum Shade: Healthy Coral
+- Arch Width 58.0 mm · Arch Depth 42.0 mm · Smile Curve +1.4 mm ·
+  Overbite 2.2 mm
+Future builds load THESE teeth. If a rebuild produces different teeth,
+the rebuild is wrong.
+
+PART 2 — MOUNT (what each piece is bolted to)
+- UPPER teeth + upper gums: rigid to the HEAD/skull. They never move
+  relative to the skull — not with the jaw, not with speech, never.
+- LOWER teeth + lower gums: rigid to the JAW (FACIAL_C_Jaw). They travel
+  on the jaw's arc when it opens (local Z, negative opens, −15° cap).
+- TONGUE: rides the floor of the mouth (Amendment 15 rest + clamp rules
+  still govern it).
+- The whole oral group is a CHILD of the head transform: head turns,
+  tilts, scales — mouth goes with it, exactly, in every view angle.
+  No world-locked, camera-locked, or independently-transformed oral parts.
+
+PART 3 — SEATING (where it sits inside the head)
+- At rest, mouth closed, in PROFILE: no tooth geometry outside the lip
+  line. The front face of the upper incisors sits 3–5 mm BEHIND the
+  closed lip line; the full arch sits inside the head's silhouette.
+- The occlusal plane (where upper and lower teeth meet) sits at the
+  mouth opening — not above it, not below it, not in front of it.
+- At rest the bite closes clean: uppers meet lowers at the frozen
+  Overbite 2.2 mm, no gap, no overlap-through.
+- Jaw opens: the lower arch swings DOWN AND BACK on the jaw arc, staying
+  inside the mouth — it never slides forward out of the lips.
+- The dark X-ray mocap view is a VIEW MODE for checking exactly this:
+  use it to confirm the arch sits inside the head volume; the fix itself
+  must hold in the normal render, not just in x-ray.
+
+Builder's Notes
+- Frozen, do not touch: the Part 1 tooth parameters; the Amendment 15
+  framing, tongue rest pose, and no-clip clamp; jaw/lip/corner/blink
+  values and GAIN 2.0; drive via armature.poseModifier only.
+- Fix the MOUNT and the SEAT OFFSET only. If the seat offset is currently
+  stored as a position on the oral group, correct that offset — do not
+  resculpt, rescale per-tooth, or rebuild the arch.
+- Proof it works — four stills, normal render unless noted:
+  (1) PROFILE, mouth closed: teeth invisible / fully behind the lip
+  line, nothing poking through;
+  (2) PROFILE, jaw open ~12°: lower arch travelled with the jaw, tongue
+  resting on the floor of the mouth, nothing outside the silhouette
+  except through the open mouth itself;
+  (3) FRONT, mouth closed: same as before — the beautiful teeth build
+  unchanged (Part 1 freeze held);
+  (4) X-RAY profile, mouth closed: full arch visible INSIDE the head
+  volume, incisors behind the lip line.
+  Any still with teeth on or through the lips = not done.
+KUMSENYE — FOLLOW-UP AMENDMENT 17: THE AUTOMATIC LEARNING MACHINE
++ CENTER-STAGE LAYOUT
+Paste into the SAME Kumsenye Studio project, after Amendment 16.
+Lotty's direction, Dec 20, 2026: master SOLO first (Duet is parked, not
+killed). Make it a very easy to use AUTOMATIC learning machine. Show the
+learned animations automatically. Space the layout out, make it simpler —
+the body takes front and center in the middle. Make a work of art out of
+the layout itself.
+
+PART 1 — THE LAYOUT: THE BODY IS THE PAGE
+- The performing BODY stands in the CENTER of the screen, large, on a
+  clean stage with breathing room on every side. Nothing competes with it.
+- Everything else gets quiet and moves to the edges:
+  · LEFT, a slim rail: the Library — behavior categories as a short,
+    calm list (Dance / Locomotion / Gestures & everyday / Sport /
+    Falls & stunts / Action / Weapons handling).
+  · RIGHT, a slim strip: the Brain — trusted seconds learned, clips by
+    category, DarkoNet version + its measured test score, what it is
+    learning right now. Numbers, no clutter.
+  · BOTTOM: one timeline scrubber for the performing clip.
+  · TOP: the word Kumsenye, and ONE button: TEACH.
+- Every panel, tool, and setting that exists today collapses into
+  drawers that open from the edges when asked. Default state of the
+  app = body, rail, brain strip, scrubber, TEACH. Nothing else visible.
+- Gallery rules: generous empty space, one accent color, no card grids,
+  no dashboards. If a new element wants screen space, it must argue
+  with the body for it — and lose.
+
+PART 2 — IT SHOWS YOU WHAT IT LEARNED, AUTOMATICALLY
+- On open, the body is already PERFORMING the learned animations —
+  no clicks. It plays the trusted library as a living reel:
+  best-confidence clips first, each captioned quietly under the stage:
+  behavior name · source film · confidence · trusted seconds.
+- The reel loops. Selecting anything in the Library rail points the
+  body at that category. A skeleton overlay toggle shows the tracked
+  skeleton over the model — skeleton and model must move TOGETHER.
+- A clip that cannot move the model does NOT get shown as learned.
+  It goes to the Rig Check queue (Part 4) with its reason.
+
+PART 3 — TEACH: ONE BUTTON, WHOLE PIPELINE, NO OPERATION
+- TEACH accepts: a dropped video file, a pasted link, or "Hunt for me"
+  (the automatic crawl). From there the machine runs the WHOLE chain
+  by itself: Grab → Track → Audit → Convert → Learn → Perform.
+- The user watches it happen on the center stage (Stream & Scan view
+  while tracking, Amendment 14), and the chain ENDS with the body
+  performing the new animation on the center stage, automatically.
+- Every gate still applies (license from the item's own metadata,
+  detection/visibility/teleport gates, audit ladder). A rejection
+  states its measured reason on the stage caption — never silence,
+  never a fake success.
+- Automatic crawl keeps running in the background between sessions
+  and reports only what it LEARNED (a new performing clip), never
+  noise. The machine hunts its WEAKEST category first: it keeps score
+  per category and aims the crawl at the emptiest one.
+
+PART 4 — AUTO RIG CHECK (why models might not be moving)
+Suspicion on record: skeletons are learned but models do not move —
+a rigging failure, not a learning failure. Settle it automatically:
+- Every time a cast model loads, the machine runs a RIG CHECK before
+  the model may perform: (a) bone count and the 24-bone contract map —
+  every contract bone matched to a real bone, unmatched ones NAMED;
+  (b) a 1-second test pose (both arms raise, one knee bends) — the
+  machine measures whether the MODEL actually moved, in the viewport,
+  not just whether values changed.
+- Verdict per model, shown on the Brain strip: RIG OK (measured
+  movement) or RIG FAIL with the failing bones listed by name.
+- A RIG FAIL model never performs and never counts as learned
+  animation. The fix list (which bones failed to map/move) is the
+  output — no silent frozen bodies, ever.
+- The current cast (Lotty first) gets rig-checked on first load after
+  this amendment, results on the Brain strip.
+
+PART 5 — THE NETWORK KEEPS LEARNING, AUTOMATICALLY
+- When newly trusted data grows past +60 seconds since the last
+  training, DarkoNet RETRAINS ITSELF (same architecture, same
+  biomechanical projection layer), runs the full proof battery
+  (held-out test, shuffle control, fresh-seed stress), and keeps the
+  version with the best held-out score. Version + scores live on the
+  Brain strip; a worse version is discarded, never silently kept.
+- Regression battery: after every retrain, the machine re-performs
+  five older clips and re-measures them. A clip that got WORSE is
+  flagged on its Library entry. Learning never quietly unlearns.
+- Mirror augmentation: trusted solo clips may be mirrored (left/right
+  swapped) to double training pairs — mirrored pairs pass through the
+  elbow-flip audit (Frame Lab (g)) before they count, and are labeled
+  MIRRORED in the data, never mixed silently with real captures.
+
+Builder's Notes
+- Solo only. Duet/two-person tracking is NOT in this amendment and
+  must not be built from it.
+- Frozen, do not touch: Amendments 14 (Stream & Scan), 15 (Face Fit +
+  Tongue Rest), 16 (Tooth Freeze + Mount/Seating); all gates; the
+  license rule; DarkoNet's architecture and output contract; GAIN 2.0.
+- This amendment changes the HOME/stage layout and the automation —
+  the specialist rooms (Oral, Heads, Timeline, Behavior Brain detail)
+  keep their tools, reached from the edges, not deleted.
+- Proof it works: (1) open the app fresh — within seconds the body is
+  performing a learned clip, captioned, no clicks; (2) TEACH one new
+  video end-to-end and land on the body performing it; (3) Brain strip
+  shows a RIG OK / RIG FAIL verdict with measured movement for every
+  cast model, Lotty first; (4) screenshot the home layout — body
+  center, space around it, rail + strip + scrubber + TEACH only.

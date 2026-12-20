@@ -1,0 +1,170 @@
+FRAGMENT 4 OF 10 — Kumsenye Full Compile v2. Paste into the SAME Studio assistant chat, in order 1→10. Do NOT build yet — more fragments follow. Reply only: FRAGMENT 4 RECEIVED.
+
+(Master Amendment, concluded)
+APPENDIX A — VERIFIED CALCULATIONS (measured Dec 19, 2026)
+================================================================
+Every number below was COMPUTED from real runs on this machine —
+scripts + outputs on file in the engine workspace
+(~/workspace/darko-animation-engine/dance-brain/). The app recomputes
+its own per clip; these are the specimens and the starting thresholds.
+STANDING RULE (applies to the whole app): any calculation Muse runs
+outside the app that produces a number the build depends on gets
+appended to this appendix with its method — unprompted. If a number
+isn't in this appendix or the app's own logs, it isn't evidence.
+
+A1. FRAME LAB CALIBRATION (synthetic 240-frame track, known scale
+    errors L arm x0.7 / R leg x1.3; Python line-for-line port of
+    danceCompare + computeNextGains):
+    overallError by round (SW): 0.1209, 0.0639, 0.0511, 0.0411,
+    0.0356, 0.0331, 0.0297, 0.0282, 0.0259 → −78.6% over 8 rounds,
+    −75.4% at the 6-round cap. Learned gains vs truth: lowerarm_l
+    1.406 (true 1.429), calf_r 0.775, thigh_r 0.792 (true 0.769) —
+    gains asymptote toward truth, do not land exactly.
+
+A2. ELBOW FLIP CHECK (section g): mirrored-elbow segment — bend
+    disagreement 120/120 frames (100%) → flip at the 20% threshold →
+    0.0% after; mean wrist error 1.059 SW → 0.000 SW.
+
+A3. AUDIT SMOKE TEST (section h): injected 6-frame occlusion burst
+    (frames 100–105, ~1.9 SW teleports) — flagged EXACTLY 100–105,
+    0 false positives on the clean track (clean max deviation 0.084
+    SW vs 0.10 threshold — margin ~19%, widen on noisier sources);
+    interpolation repair cut burst error 1.971 → 0.023 SW (−98.8%).
+
+A4. DARKONET v0 TRAINING (PyTorch CPU, this machine): 663,115
+    params (spec estimate was ~1.2M — actual governs); 8 corruption
+    pairs train / clean pair held out; 300 epochs, 307 s; loss
+    0.402 (ep50) → 0.111 (ep300). TEST (held-out): euler RMSE 18.75°
+    vs no-op baseline 36.75° (−49%); pelvis RMSE 0.0704 vs 0.2424
+    (−71%); train RMSE 18.90° ≈ test (no memorization gap). ONNX
+    export verified vs PyTorch: max output diff 3.8e-06; model size
+    2.9 MB total (0.3 graph + 2.65 weights). Labels 9/24 bones.
+    PROOF BATTERY: shuffle control (wrong answer key) = 34.31°
+    (learning is real, isolated); fresh unseen corruption (seed 777,
+    heavier than training) = 46.74° — WORSE than baseline: the v0
+    breaking point, recorded not hidden. Per-bone test (model vs
+    baseline): thigh_l 34.81/77.25, calf_r 36.14/64.81, hand_r
+    10.89/26.86, thigh_r 15.13/26.38, clavicle_l 8.27/11.73,
+    clavicle_r 8.27/13.39, upperarm_twist_r 8.17/10.08,
+    thigh_twist_l 7.70/11.71 — model wins 8/9; spine_02 5.93/3.18 —
+    baseline wins (bone barely moves in the source; noted).
+
+A5. POSE BRAIN PROTOTYPES (aerobics86, 480 frames, 18-descriptor
+    vectors): 8 prototypes (knees-bent 113f, stride-step 105f,
+    stride-step-2 101f, stand-neutral 75f, knees-bent-2 39f,
+    knees-bent-3 27f, arms-raised+knees-bent 14f, knees-bent-4 5f);
+    81/480 frames (16.9%) honestly UNKNOWN (beyond all tolerances);
+    38 segments. Gait: ankle bounce 1.1 Hz (period 21.8f), alternating
+    steps 0.8 Hz (period 30.0f). Recognition demo: dance/step-in-place
+    at confidence 0.5 (periodicity fired, in-place pelvis did not).
+    PREDICTOR vs blind interpolation (held-out frames 360–479):
+    6-frame gaps — const-vel 0.605, gait-phase 0.628, interpolation
+    0.302 SW (interpolation WINS); 12-frame gaps — 1.019 / 0.633 /
+    0.413. Gait-phase error is horizon-stable (0.628→0.633);
+    wrists least predictable (0.92–1.09 SW). Predictor's demotion in
+    section 6 follows from THIS table.
+
+A6. FACING / TWIST MEASUREMENT (aerobics86 world landmarks; shoulder
+    line 11→12, hip line 23→24; section 8's evidence): chest yaw —
+    span 279°, cumulative travel 4,516°, median |step| 5.46°, max
+    step 179.0°, >10° steps on 28.0% of frames, >15° on 16.1%.
+    Pelvis yaw — span 271°, travel 3,995°, median step 5.00°, max
+    177.6°, >10° on 23.6%, >15° on 11.5%. TWIST (chest − pelvis) —
+    range −21°..+29°, std 7.1°, median |step| 2.74°, p95 9.87°,
+    >15° on only 1.3%, 0 frames outside anatomical [−50°, +50°].
+    Conclusion the solver is built on: absolute yaws are noise;
+    the difference is signal (common-mode jitter cancels).
+
+A7. DATA FACTORY FIRST BATCH: 9 pairs / 4,320 frames from the
+    aerobics pair; corruption mix pelvis_deletion x4, twist_jitter
+    x4, occlusion_burst x4, visibility_noise x3; flag totals —
+    low_visibility 2,316, pelvis_broken 1,920, twist_low_conf 211,
+    occlusion_suspect 73, elbow_suspect 45. Source honesty: 252/480
+    clean-pair frames have some joint <0.5 visibility and 23 frames
+    trip twist-jitter with NO corruption applied; frame 188 of the
+    source track is null (the one undetected frame). Measured
+    detector failure: absolute shoulder-width thresholds for
+    elbow-suspect collapse on real footage (real elbow acceleration
+    median 0.80 SW/f², max 3.34, vs an injected 1.5 SW teleport
+    reading ~1.5 — inside the real distribution); the factory flag
+    is a per-pair relative proxy (99th percentile); the app computes
+    the true FK-based flag.
+
+================================================================
+ADDENDUM 3 — THE THREE IDEAS, WHISPER, LONG-VIDEO MODE
+(Lotty, Dec 19, 2026: "make everything tonight")
+================================================================
+
+9. THE GRAFT — repair by competition. Section (h)'s repair ladder
+gains a step between re-solve and blind interpolation: for each
+questionable frame, THREE candidate repairs are computed —
+(i) temporal interpolation, (ii) the predictor's prior (section 6),
+(iii) the ensemble's second-estimator re-track (section f.1) — each
+scored against the nearest clean frames on both sides (position +
+velocity continuity); the winner is written and the audit log records
+WHICH method won per frame. Method win-rates per clip appear on the
+Brain Panel audit strip. A method that stops winning gets its
+win-rate shown, not hidden — the graft is a referee, not a favorite.
+
+10. CONFIDENCE VOICE — DarkoNet (and the hand-written converter,
+    using its audit signals) outputs per-bone confidence; on the
+    Stage, bones below the confidence threshold render AMBER on the
+    performing character, live during playback and scrub. The Frame
+    Lab compare view shows the same amber on the skeleton overlay.
+    Purpose, in Lotty's terms: see the engine doubt while you can
+    still re-shoot the take. Threshold is a stated setting (default:
+    the confidence value at which the benchmark's per-bone error
+    doubles vs that bone's median — recomputed per model version).
+
+11. MIRROR MODE — a capture protocol built into the Record flow:
+    for each action, the app prompts TWO takes — Take A "clean"
+    (front-on, full body, plain background: the label take) and
+    Take B "messy" (turns, occlusions, exits/entries: the corruption
+    take). Both are stored as a linked pair entry; the data factory
+    contract treats a Mirror pair as a first-class training pair
+    source (A = label reference, B = input, audit runs on both).
+    Shoot-day checklist in the Record view: tape line on the floor
+    (2 m measured, for true scale), second camera slot (optional,
+    any phone — when present, its track is stored as the ensemble's
+    second view), one hard front light. Nothing in Mirror Mode is
+    required to record normally; it is a guided lane, not a gate.
+
+12. WHISPER PLUG-IN SLOT — speech is a pipeline input. The timeline
+    accepts an optional transcript track: word-level timestamps from
+    a local Whisper-class model (faster-whisper / whisper.cpp class,
+    runs offline; the app loads a transcript JSON in the documented
+    format {words:[{w, t0, t1}]} produced by the companion tool, or
+    runs the vendored model where the runtime allows). Transcript
+    words anchor the dialogue timeline (engine law: dialogue with
+    scattered SFX/music) and drive the face contract's mouth timing
+    as a PRIOR — the face tracker still measures the actual mouth;
+    where they disagree, the tracker wins and the disagreement is
+    shown in the Frame Lab. No cloud transcription. No transcript =
+    no change to existing behavior.
+
+13. LONG-VIDEO MODE (Lotty will test with a longer video): the
+    whole pipeline — Track, Convert, Facing Solver, Audit, Graft,
+    Calibrate, Brain Panel charts — must work on LONG sources
+    (30+ minutes) without loading the entire clip into memory or a
+    single render:
+    (a) CHUNKED PROCESSING: sources are processed in 20 s chunks
+        with 1 s overlap; chunk results are stitched on the shared
+        frames (overlap disagreement above the compare's trust floor
+        flags the seam as questionable, audit ladder applies).
+    (b) STREAMING STORAGE: tracks/rigs/audits are stored per-chunk
+        (IndexedDB records keyed by chunk index) — never one giant
+        object; the library entry is an index + per-chunk pointers.
+    (c) PROGRESS + RESUME: every stage shows chunk progress on the
+        Brain Panel; an interrupted run resumes from the last
+        completed chunk (the Seed run's background-proofing —
+        Wake Lock + keep-alive — applies unchanged).
+    (d) PANEL ON LONG CLIPS: per-frame charts render decimated
+        (min/max envelope per pixel column) with click-to-zoom into
+        any 20 s window at full resolution; audit strip aggregates
+        per chunk with the worst chunk named.
+    (e) BENCHMARK HONESTY: the standing benchmark stays the 20 s
+        aerobics segment; long-video support is verified by a
+        stated long test (the full Exercise and Health film once
+        grabbed) whose chunk seams and total audit are reported —
+        long mode is "supported" only when that test's report
+        exists in the app, not before.

@@ -1,0 +1,164 @@
+FRAGMENT 7 OF 10 — Kumsenye Full Compile v2. Paste into the SAME Studio assistant chat, in order 1→10. Do NOT build yet — more fragments follow. Reply only: FRAGMENT 7 RECEIVED.
+
+KUMSENYE — FOLLOW-UP AMENDMENT 18: ALWAYS-ON AUTOMATIC
+Paste into the SAME Kumsenye Studio project, after Amendment 17.
+Lotty's direction, Dec 20, 2026: make Capture and Check automatic.
+Anything that runs starts training and doing live demos, automatically.
+Start stringing together learned face expressions and body movement.
+The app must read AT A GLANCE while Lotty works, prompts, and sketches
+between iterations — he glances, he knows. No operating the app.
+
+PART 1 — CAPTURE IS AUTOMATIC
+- The Capture station is always armed. Camera on, file dropped, link
+  pasted, crawl result landed — capture starts by itself. No record
+  button to remember, no session to set up.
+- Captured material flows on its own into Check. Nothing waits in a
+  pile for a human to move it.
+
+PART 2 — CHECK IS AUTOMATIC
+- EVERYTHING that moves gets checked, automatically, the moment it
+  exists: every capture, every conversion, every learned clip, every
+  performance. The checker (gates, audit ladder, rig check, compare
+  vs source) runs without being asked.
+- The verdict lives on the performing body itself: a small, calm
+  badge on the stage — CHECKING… / PASS (with its measured score) /
+  FAIL (with its measured reason). A fail quarantines the clip by
+  itself: it leaves the demo reel and the training data until fixed.
+- Nothing enters training, the reel, or the Library as "learned"
+  without an automatic PASS behind it. No exceptions, no manual
+  override button.
+
+PART 3 — TRAINING IS AUTOMATIC
+- Anything that PASSes enters the training queue by itself, and
+  training runs by itself (the Amendment 17 auto-retrain rules:
+  versioned, proof battery, best version kept, regression battery).
+- The Brain strip shows training state in one glanceable line:
+  TRAINING — <what> · <progress> · <last measured score>. When
+  training finishes, the new version simply takes over the demos.
+
+PART 4 — LIVE DEMOS, AUTOMATIC, STRUNG TOGETHER
+- The center body NEVER idles while there is anything learned to show.
+  It performs continuously, on its own, forever: the living reel from
+  Amendment 17, now STRUNG TOGETHER —
+- Stringing: the machine composes sequences automatically, joining
+  learned BODY movements and learned FACE expressions into one
+  continuous performance: a body clip plays while a learned face
+  expression track rides on top of it (jaw/lip/brow/blink on the face
+  contract), the next body clip joins with a short clean crossfade at
+  the seam, face expressions change at the seams like thoughts.
+- Sequences are generated, not hand-built: the machine picks the
+  order (variety, no clip repeated back-to-back), rebuilds the
+  sequence the moment anything new is learned, and captions the stage
+  quietly: current body clip · current face expression · their
+  sources and confidences.
+- Face and body stay honest separately: each piece in the string
+  keeps its own measured confidence; a piece that FAILs check drops
+  out of the string by itself and the string re-sews around it.
+
+PART 5 — GLANCEABLE (the whole point)
+- From across the room, in one second, the screen answers three
+  questions: WHAT is it doing (CAPTURING / CHECKING / TRAINING /
+  PERFORMING — one word, large), WHAT is on the body (clip +
+  expression names), and IS IT GOOD (the PASS badge + score).
+- One state word, one body, one badge, one caption line. Everything
+  else stays in the edges and drawers (Amendment 17 layout holds).
+- If the machine is stuck, blocked, or failed, the state word says
+  so in plain language with the reason — a glance must never show a
+  frozen body pretending to work.
+
+Builder's Notes
+- Solo only still. Face stringing uses the existing face contract
+  ({jawOpen, mouthWide, browRaise, blink} at 24 fps) and the frozen
+  face values (GAIN 2.0, jaw −15° cap, corners ∓7 mm, Amendments
+  15–16 hold). Body stringing uses trusted clips only.
+- Crossfades at seams are visual joins only — the underlying clip
+  data is never blended, smoothed, or altered by stringing, and
+  training pairs are never minted from strung sequences.
+- Frozen, do not touch: Amendments 14–17, all gates, license rule,
+  DarkoNet architecture/contract, the checker rules themselves.
+  This amendment changes WHEN things run (always, automatically),
+  not WHAT counts as good.
+- Proof it works: (1) drop one new video and touch nothing — it is
+  captured, checked, and (on PASS) the body is performing it inside
+  a strung sequence, face riding, without a single click; (2) a
+  screenshot from "across the room": state word, performing body,
+  badge, caption — all readable; (3) force one bad clip (a cartoon
+  or a cut window) and show it quarantined by the automatic check,
+  out of the reel, reason on the caption.
+KUMSENYE — FOLLOW-UP AMENDMENT 19: BLUEPRINT REFERENCE PLATES
+Paste into the SAME Kumsenye Studio project, after the Full Compile
+(Amendments 16 + 17 + 18). Attach the three blueprint sheets with
+this paste:
+  Sheet 01 — Oral Seating
+  Sheet 02 — Center Stage Layout
+  Sheet 03 — Automatic Learning Loop
+Lotty's direction, Dec 20, 2026: "lets do some blue prints" — the
+sheets are the visual spec for what Amendments 16, 17 and 18 already
+order in words.
+
+THE GOVERNING RULE (read first)
+- The TEXT amendments govern. The sheets are reference plates for
+  look, proportion and intent — they never override a number, a
+  label, or a rule written in Amendments 14–18.
+- Where a sheet and the text disagree, build the TEXT and note the
+  disagreement in your reply. Known disagreements are listed below
+  so they are never built by accident.
+
+SHEET 01 — ORAL SEATING (builds against Amendment 16)
+- Correct on the sheet, build it: incisors 3–5 mm behind the lip
+  line; overbite 2.2 mm; arch 58.0 x 42.0 mm; jaw cap -15 degrees;
+  tongue resting on the floor of the mouth, tip behind the lower
+  incisors; opening arc swings down and back about the TMJ.
+- Ignore on the sheet: the title-block date, the repeated "C1"
+  vertebra labels, and the jaw-kinematics sketch proportions.
+  The frozen tooth settings in Amendment 16 Part 1 are canon —
+  the sheet's drawn teeth are a drawing, never a re-sculpt target.
+
+SHEET 02 — CENTER STAGE LAYOUT (builds against Amendment 17)
+- Correct on the sheet, build it: body front and center on its
+  stage with generous empty space (Zones A and B stay EMPTY);
+  slim Library rail left; slim Brain strip right; one timeline
+  scrubber along the bottom; Kumsenye + ONE primary action, TEACH,
+  up top. Gallery calm, one accent color.
+- WRONG on the sheet, do NOT build:
+  · The Library rail items drawn (Models / Poses / Objects / Media /
+    Presets / Saved) are invented. The rail is the BEHAVIOR
+    CATEGORIES from Amendment 17 Part 1: Dance / Locomotion /
+    Gestures & everyday / Sport / Falls & stunts / Action /
+    Weapons handling.
+  · The Brain strip items drawn (Memory / Reason / Logic / Emotion /
+    Focus) are invented. The strip shows NUMBERS from Amendment 17:
+    trusted seconds learned, clips by category, DarkoNet version +
+    measured test score, what it is learning right now, and the
+    RIG OK / RIG FAIL verdict per cast model.
+  · The sheet's dimension numbers (3840 / 2160 / 240 / 1780 / 1200)
+    are drawing proportions, not pixel specs. Build responsive:
+    rails slim and fixed, stage takes the space that remains, body
+    centered at every window size.
+
+SHEET 03 — AUTOMATIC LEARNING LOOP (builds against Amendment 18)
+- Correct on the sheet, build it: the clockwise cycle CAPTURE ->
+  TRACK -> CHECK (PASS/FAIL quality gate) -> CONVERT -> TRAIN ->
+  PERFORM, live demo performing in the center, "NO BUTTONS — IT
+  RUNS ITSELF."
+- Ignore on the sheet: the title-block date and the duplicated
+  PASS/FAIL captions at the Check station. The gate itself is
+  Amendment 18 Part 2: PASS performs and trains, FAIL quarantines
+  with its measured reason on the caption.
+
+WHAT TO DO WITH THE PLATES
+- Keep the three sheets in the project as reference plates (a
+  Blueprints drawer reached from the edge is fine — never on the
+  home stage, the body keeps the center).
+- Every future layout/oral/automation change is checked against
+  its sheet + its text amendment before it ships.
+
+Builder's Notes
+- This amendment adds NO new features. It pins the visual spec and
+  the correction list only. Amendments 14–18, all gates, the
+  license rule, the tooth freeze, and GAIN 2.0 are frozen.
+- Proof it works: (1) home screenshot matches Sheet 02's
+  proportions with the CORRECT rail categories and Brain numbers;
+  (2) profile-closed screenshot matches Sheet 01's seating
+  (nothing through the lips); (3) the state word cycles through
+  Sheet 03's stations on one dropped video, untouched.

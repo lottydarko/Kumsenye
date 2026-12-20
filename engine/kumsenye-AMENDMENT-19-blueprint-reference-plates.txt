@@ -1,0 +1,77 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 19: BLUEPRINT REFERENCE PLATES
+Paste into the SAME Kumsenye Studio project, after the Full Compile
+(Amendments 16 + 17 + 18). Attach the three blueprint sheets with
+this paste:
+  Sheet 01 — Oral Seating
+  Sheet 02 — Center Stage Layout
+  Sheet 03 — Automatic Learning Loop
+Lotty's direction, Dec 20, 2026: "lets do some blue prints" — the
+sheets are the visual spec for what Amendments 16, 17 and 18 already
+order in words.
+
+THE GOVERNING RULE (read first)
+- The TEXT amendments govern. The sheets are reference plates for
+  look, proportion and intent — they never override a number, a
+  label, or a rule written in Amendments 14–18.
+- Where a sheet and the text disagree, build the TEXT and note the
+  disagreement in your reply. Known disagreements are listed below
+  so they are never built by accident.
+
+SHEET 01 — ORAL SEATING (builds against Amendment 16)
+- Correct on the sheet, build it: incisors 3–5 mm behind the lip
+  line; overbite 2.2 mm; arch 58.0 x 42.0 mm; jaw cap -15 degrees;
+  tongue resting on the floor of the mouth, tip behind the lower
+  incisors; opening arc swings down and back about the TMJ.
+- Ignore on the sheet: the title-block date, the repeated "C1"
+  vertebra labels, and the jaw-kinematics sketch proportions.
+  The frozen tooth settings in Amendment 16 Part 1 are canon —
+  the sheet's drawn teeth are a drawing, never a re-sculpt target.
+
+SHEET 02 — CENTER STAGE LAYOUT (builds against Amendment 17)
+- Correct on the sheet, build it: body front and center on its
+  stage with generous empty space (Zones A and B stay EMPTY);
+  slim Library rail left; slim Brain strip right; one timeline
+  scrubber along the bottom; Kumsenye + ONE primary action, TEACH,
+  up top. Gallery calm, one accent color.
+- WRONG on the sheet, do NOT build:
+  · The Library rail items drawn (Models / Poses / Objects / Media /
+    Presets / Saved) are invented. The rail is the BEHAVIOR
+    CATEGORIES from Amendment 17 Part 1: Dance / Locomotion /
+    Gestures & everyday / Sport / Falls & stunts / Action /
+    Weapons handling.
+  · The Brain strip items drawn (Memory / Reason / Logic / Emotion /
+    Focus) are invented. The strip shows NUMBERS from Amendment 17:
+    trusted seconds learned, clips by category, DarkoNet version +
+    measured test score, what it is learning right now, and the
+    RIG OK / RIG FAIL verdict per cast model.
+  · The sheet's dimension numbers (3840 / 2160 / 240 / 1780 / 1200)
+    are drawing proportions, not pixel specs. Build responsive:
+    rails slim and fixed, stage takes the space that remains, body
+    centered at every window size.
+
+SHEET 03 — AUTOMATIC LEARNING LOOP (builds against Amendment 18)
+- Correct on the sheet, build it: the clockwise cycle CAPTURE ->
+  TRACK -> CHECK (PASS/FAIL quality gate) -> CONVERT -> TRAIN ->
+  PERFORM, live demo performing in the center, "NO BUTTONS — IT
+  RUNS ITSELF."
+- Ignore on the sheet: the title-block date and the duplicated
+  PASS/FAIL captions at the Check station. The gate itself is
+  Amendment 18 Part 2: PASS performs and trains, FAIL quarantines
+  with its measured reason on the caption.
+
+WHAT TO DO WITH THE PLATES
+- Keep the three sheets in the project as reference plates (a
+  Blueprints drawer reached from the edge is fine — never on the
+  home stage, the body keeps the center).
+- Every future layout/oral/automation change is checked against
+  its sheet + its text amendment before it ships.
+
+Builder's Notes
+- This amendment adds NO new features. It pins the visual spec and
+  the correction list only. Amendments 14–18, all gates, the
+  license rule, the tooth freeze, and GAIN 2.0 are frozen.
+- Proof it works: (1) home screenshot matches Sheet 02's
+  proportions with the CORRECT rail categories and Brain numbers;
+  (2) profile-closed screenshot matches Sheet 01's seating
+  (nothing through the lips); (3) the state word cycles through
+  Sheet 03's stations on one dropped video, untouched.

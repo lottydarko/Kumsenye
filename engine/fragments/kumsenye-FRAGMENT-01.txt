@@ -1,0 +1,251 @@
+FRAGMENT 1 OF 10 — Kumsenye Full Compile v2. Paste into the SAME Studio assistant chat, in order 1→10. Do NOT build yet — more fragments follow. Reply only: FRAGMENT 1 RECEIVED.
+
+KUMSENYE — MASTER AMENDMENT (Dec 19, 2026)
+ONE paste. This file brings the whole app current.
+
+THE WORLD OF IT
+Kumsenye is a working animation studio in a box: it crawls the public
+film archive for reference performances, pulls them in, tracks a real
+body off flat video with one camera, converts the track onto our cast,
+audits every frame for lies, calibrates itself against the source
+footage until the numbers stop improving, and performs the result on
+stage. This amendment is the studio catching up with everything
+designed in one night: a Grab that finally works, the cast walking in
+through the front door, faces that can be cast like actors, a Frame
+Lab that measures accuracy instead of claiming it, a slot for the
+DarkoNet neural corrector, and a Pose Brain that reads what a body is
+actually doing.
+
+BUILDER'S NOTES — READ BEFORE BUILDING
+- This ONE file supersedes all five earlier amendment files:
+    kumsenye-grab-fix-AMENDMENT-2026-12-19.txt
+    kumsenye-cast-loader-AMENDMENT-2026-12-19.txt
+    kumsenye-installer-bridge-AMENDMENT-2026-12-19.txt
+    kumsenye-face-swap-AMENDMENT-2026-12-19.txt
+    kumsenye-frame-lab-AMENDMENT-2026-12-19.txt
+  Do NOT paste any of them after this one. Where an earlier paste
+  differs from this file, this file wins — Section 0 in particular
+  REPLACES the old grab-fix wholesale (see its note).
+- Apply the sections IN ORDER, 0 through 6. Later sections build on
+  the pipeline shape the earlier ones establish.
+- Each folded-in section keeps its own "change nothing else" scope
+  line. Read it as: within that section, build exactly that — it does
+  not cancel the other sections.
+- Every threshold and number in the folded sections is exact and
+  load-bearing (0.5 SW, 0.04 SW, gains [0.5, 2.0], 6 rounds, 175 deg,
+  and the rest). Do not round, tune, or "improve" them.
+- Sections 5 and 6 are deliberately short: their full specs live in
+  the project repo at engine/DARKONET-SPEC-2026-12-19.md and
+  engine/POSE-BRAIN-SPEC-2026-12-19.md. Build what the short section
+  says; the long spec is reference, not a second paste.
+
+====================================================================
+SECTION 0 — GRAB FIX (replaces the old grab-fix amendment ENTIRELY)
+====================================================================
+
+Why Grab never works — root cause, verified Dec 19, 2026 by direct
+header checks. Do not re-diagnose:
+
+The app downloads media from https://archive.org/download/<id>/<file>.
+That endpoint answers with a 302 redirect to a mirror host
+(dn*.us.archive.org). The archive.org/download 302 response itself
+carries "Access-Control-Allow-Origin: *", but a browser does NOT
+honor a redirect response's CORS header for the final cross-origin
+fetch — the FINAL response needs the header, and the mirror hosts
+send NO Access-Control-Allow-Origin header at all. Verified on a
+real file: SpeechFu1950_512kb.mp4 served from
+https://dn800202.us.archive.org/0/items/SpeechFu1950/SpeechFu1950_512kb.mp4
+returns HTTP 200 with no CORS header. So every browser fetch of media
+bytes dies with "Failed to fetch", while the same URL works fine in
+curl and in the address bar. License check and crawl were never
+broken — only the media-byte route is.
+
+NOTE ON THE OLD AMENDMENT: the earlier grab-fix amendment routed
+downloads through a backend endpoint (/api/ia/<id>/<file>) on the
+assumption the app runs its own backend server. Studio apps have no
+such backend — that route never existed. If a previous paste created
+any /api/ia/ code path, stub, or fetch route, REMOVE it. This
+section replaces that amendment completely; the fix below is purely
+client-side, no backend.
+
+THE FIX:
+
+1. Keep fetching item metadata from https://archive.org/metadata/<id>
+   exactly as today — archive.org's own API sends proper CORS
+   headers, so metadata JSON is fine as-is. Only MEDIA BYTES change
+   route.
+
+2. From the metadata response the app already parses, take the item's
+   real file host: the "server" field and the "dir" field (e.g.
+   server "dn800202.us.archive.org", dir "/0/items/SpeechFu1950").
+   Build the DIRECT mirror URL:
+       https://<server><dir>/<filename>
+   using the same file choice as today (smallest adequate .mp4,
+   preferring "<identifier>.ia.mp4" when present).
+
+3. Fetch the media bytes through a public CORS relay, which adds
+   "Access-Control-Allow-Origin: *" to the response:
+     PRIMARY:  https://corsproxy.io/?url=<urlencoded direct mirror URL>
+   - Encode the target URL exactly ONCE (encodeURIComponent of the
+     full direct mirror URL). Double-encoding breaks the relay.
+   - Use the relay ONLY for public-domain Archive media bytes — the
+     same files that already passed the license filter. Nothing else
+     goes through any relay: no metadata, no user data, no app
+     traffic.
+
+4. FALLBACK: if the primary relay errors (network failure or
+   non-2xx), retry the same bytes once through:
+     https://api.allorigins.win/raw?url=<urlencoded direct mirror URL>
+   (same single-encoding rule).
+
+5. ERROR HONESTY: if BOTH relays fail, mark the item FAILED and show
+   the actual relay error in the Grab/Seed log (which relay, HTTP
+   status or error message). The bare text "Failed to fetch" must
+   never appear as a grab failure reason again — the panel says what
+   actually failed.
+
+6. UNCHANGED, do not touch: the license check before grab, the
+   single-download mutex (one item at a time), segment selection,
+   Seed caps and logging, all stations.
+
+Success test: grab "Duck and Cover" (identifier DuckandC1951) — the
+media bytes arrive via the relay route and the item reaches the
+Track station. Then run Seed: the previously failed items (Spot
+News, Boys Beware, Design for Dreaming) seed, or fail with the real
+relay error named in the log — never "Failed to fetch".
+
+====================================================================
+SECTION 1 — CAST LOADER (folded in full from
+kumsenye-cast-loader-AMENDMENT-2026-12-19.txt)
+====================================================================
+
+AMENDMENT — host the Cast Loader inside the app. Change nothing else.
+
+Why: if the cast loader page lives INSIDE the app (same origin), storing
+the cast is direct — no installer .exe, no local server, no bridge. The
+friend just opens a page in Chrome, signed into the shared app, and the
+cast lands in the app's own storage. The .exe route stays as a fallback
+for offline/local use; this becomes the main route.
+
+Build:
+
+1. Add a static page to the app at /cast-loader.html — Muse supplies
+   the file (cast-loader.html, already written and tested against the
+   app's real storage schema: IndexedDB "kumsenye_stage_assets_v1",
+   stores "vsplats"/"idle", keys = cast ids). Serve it as a static
+   asset exactly as provided; do not rewrite its storage code.
+
+2. The page takes the cast files' location from a query parameter:
+   ?cast=<base URL of a folder containing the 7 files>
+   (lotty/sevan/paris/belly/bradley/bank-teller .vsplat +
+   standing-idle.glb). If no parameter is given, it defaults to the
+   relative path "cast/" — so also support a /cast/ folder in the app
+   itself if the files are ever hosted with the app.
+
+3. Add a nav entry or button in the app: "Load Cast" → opens
+   /cast-loader.html. The page already detects whether it is running
+   in-app (direct store) vs on the installer (staging) and labels
+   itself honestly.
+
+4. Nothing else changes: the loader writes through the same
+   {name, buffer} record shape loadAllStageAssets() reads, so after
+   loading, a normal app restart shows the full cast on stage.
+
+Success test: on a fresh browser profile, open the shared app, click
+Load Cast, paste/keep the cast URL, run it — all 7 files report ✓,
+then reload the app: Lotty + the Formation five are on stage with zero
+file picking and zero downloads outside the browser.
+
+====================================================================
+SECTION 2 — INSTALLER BRIDGE (folded in full from
+kumsenye-installer-bridge-AMENDMENT-2026-12-19.txt)
+====================================================================
+
+AMENDMENT — add the "Installer Bridge" to the app. Change nothing else.
+
+Why: the cast preload page runs on the installer's local server
+(http://127.0.0.1:8077), but browser storage is per-origin — the app
+cannot read what the preload stored there. The app must pull the cast
+in itself, from the local installer server, the first time it opens on
+a new machine. The installer server already sends
+Access-Control-Allow-Origin: * and answers on 127.0.0.1, localhost,
+and [::1].
+
+Add this to the app (App startup, next to the existing
+loadAllStageAssets() call):
+
+1. After loadAllStageAssets() resolves, check whether any SEED_CAST
+   vsplat is missing from the loaded set.
+2. If all are present, do nothing (normal path, no network calls).
+3. If some are missing, probe the installer bridge:
+   GET http://127.0.0.1:8077/assets/<file> for each missing cast file,
+   using the SAME filename matching the ingest path already uses
+   (cast id appears in the filename; the idle clip is standing-idle.glb):
+     lotty.vsplat, sevan.vsplat, paris.vsplat, belly.vsplat,
+     bradley.vsplat, bank-teller.vsplat, standing-idle.glb
+4. For each file that comes back (HTTP 200), save it through the
+   existing saveStageVSplat(castId, asset) / saveStageIdle(asset)
+   functions and merge it into the shared stage state exactly like a
+   manual ingest — then show the existing "Saved stage assets" notice
+   naming what arrived.
+5. If the probe fails (server not running, 404, network error), stay
+   completely silent — no error banner, no console spam beyond one
+   debug line. The manual file-ingest path remains the fallback.
+6. Probe at most once per app load, and only for missing cast. Never
+   overwrite a vsplat that is already stored.
+
+Success test: on a fresh browser profile with the installer .exe
+running, open the app — within a few seconds the whole cast (Lotty +
+Formation five + idle) is on stage with zero file picking. With the
+installer closed, the app behaves exactly as it does today.
+
+====================================================================
+SECTION 3 — FACE CAST (folded in full from
+kumsenye-face-swap-AMENDMENT-2026-12-19.txt)
+====================================================================
+
+AMENDMENT — add "Face Cast" to the Mesh Generator. Change nothing else.
+
+Feature: after a character mesh is generated/imported, the user can put a
+DIFFERENT actor's face on it — the face becomes the performer while the
+body, proportions, and skeleton stay the imported character's.
+
+How it works in the app:
+
+1. In the Mesh Generator, once a character is loaded (generated or
+   imported GLB), show a "Face Cast" panel with two slots:
+   - BODY: the current character (locked once loaded)
+   - FACE: "Use own face" (default) or "Cast a different face…"
+2. Casting a face accepts either:
+   - a photo (front, neutral, plain background — same guidance as the
+     generator), run through the same Hunyuan3D-2.1 route, or
+   - an existing head from the library (the premade heads: ARKit
+     characters, Hunyuan busts, imported heads).
+3. The cast face is fitted onto the body's head: align by the measured
+   landmarks (eye line, nose base, jaw pivot, head width), scale to the
+   body's head, and blend the neck seam (position + a short vertex blend
+   band at the join — no floating heads, no visible gap; if the fit
+   cannot close the seam, the app says so instead of shipping a gap).
+4. The PERFORMANCE rig comes from the FACE, not the body: the cast
+   face's 52 ARKit morphs (or its vsplat-style channel map) are what the
+   Timeline Room drives, exported in the character's channel JSON with a
+   "faceSource" field naming where the face came from. Body animation
+   (skeleton, body clips, mocap body) is unchanged.
+5. Preview: the stage shows the character WITH the cast face, and the
+   existing "Test face" sliders (jawOpen / mouthWide / browRaise /
+   blink) drive the CAST face — the user sees the new actor perform
+   before exporting.
+6. Export stays one GLB + one channel JSON; the GLB metadata records
+   body source and face source separately, so the library always knows
+   which actor's face is on which body.
+
+Rules:
+- Casting is explicit and visible: the UI always labels whose face is on
+  the body. Never silently swap a face.
+- One face per character export. Re-casting replaces, it does not stack.
+- If the face source has no performance morphs (a raw photo-derived bust
+  before rigging), run the generator's morph-derivation step on it
+  first — a cast face that cannot open its jaw is not a cast face, and
+  the app must say so rather than export it dead.
+
+====================================================================

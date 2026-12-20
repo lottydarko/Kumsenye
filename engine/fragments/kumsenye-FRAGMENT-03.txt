@@ -1,0 +1,218 @@
+FRAGMENT 3 OF 10 — Kumsenye Full Compile v2. Paste into the SAME Studio assistant chat, in order 1→10. Do NOT build yet — more fragments follow. Reply only: FRAGMENT 3 RECEIVED.
+
+(Master Amendment, continued)
+SECTION 5 — DARKONET SLOT (learned converter; full spec in repo)
+====================================================================
+
+Full spec: engine/DARKONET-SPEC-2026-12-19.md in the project repo.
+This section is ONLY the app-side integration — a model loader slot
+plus shadow scoring. No training happens in the app.
+
+Context: a first DarkoNet v0 model exists — trained Dec 19, 2026 on
+the data factory's audited pairs and exported as ONNX. It is a v0
+proof, not production. The slot below is how any DarkoNet version,
+v0 included, earns its way in.
+
+Build:
+1. The pipeline's converter step becomes an explicit SLOT:
+   Track -> [converter] -> Audit -> Calibrate -> Perform.
+   The hand-written converter (convertFramesWithBendRule) is the
+   default occupant and stays available permanently as the fallback.
+2. The library accepts an optional ONNX model file (a "darkonet"
+   model entry, loaded via ONNX Runtime Web). When present, the
+   network can run as a converter CANDIDATE.
+3. SHADOW MODE: the candidate converts the standing benchmark clip
+   (the 1986 aerobics segment, Frame Lab f.6) alongside the
+   hand-written converter, and the Frame Lab compare scores BOTH.
+   Until it wins, the network's output is used for scoring only —
+   never performed, never stored as a conversion.
+4. The network may be SELECTED as the converter only when its
+   benchmark compare score beats the hand-written converter's score
+   on the same material. Selection is per model version, and the UI
+   shows both scores — never a silent swap.
+5. HARD RULES, no exceptions:
+   - The biomechanical projection (bone-length lock + range-of-
+     motion clamps, Frame Lab f.4) always applies AFTER any
+     converter, learned or hand-written. A converter can never put
+     an impossible body into the rig.
+   - The Audit (Frame Lab h) runs on network output exactly as on
+     any other conversion. The network is NOT exempt from audit.
+   - Calibration (Frame Lab c) still runs after conversion; its
+     gains fine-tune network output the same as converter output.
+
+====================================================================
+SECTION 6 — POSE BRAIN (interpretation, recognition, predictor)
+====================================================================
+
+Full spec: engine/POSE-BRAIN-SPEC-2026-12-19.md in the project repo.
+Build only what this section says.
+
+1. INTERPRETATION PASS: after the Audit stage, an Interpretation
+   pass runs over each entry's AUDIT-PASSED rig (never over a raw
+   track) and labels it with pose prototypes and pose segments
+   (state runs with frame ranges), computed by the descriptor layer
+   the spec defines.
+2. RECOGNITION: each entry is labeled with a behavior category +
+   action sub-label + confidence + the evidence features that
+   fired, mapped onto the app's existing 7 behavior categories.
+   Category, sub-label, confidence, and evidence are shown ON the
+   library entry. A recognition with no evidence does not display.
+3. PREDICTOR AS PRIOR: the predictor supplies a MARKED prior to the
+   audit's re-solve step (Frame Lab h.2.i) — predicted frames are
+   labeled as predicted wherever they appear. Per the spec's
+   MEASURED result, blind interpolation still wins wherever a
+   future clean frame exists, so the predictor does NOT replace
+   interpolation there. The predictor's earned jobs are live-capture
+   lookahead and clip-tail gaps — the end of a clip, where no future
+   frame exists to interpolate from.
+
+====================================================================
+END OF MASTER AMENDMENT
+====================================================================
+If anything in a later section appears to contradict an earlier one,
+build the earlier section as written and flag the contradiction in
+the build summary — do not silently pick one.
+
+================================================================
+ADDENDUM — BRAIN PANEL (Lotty, Dec 19, 2026, after the master file)
+================================================================
+
+7. BRAIN PANEL — a new top-level view in the app, name: "Brain".
+This supersedes nothing; it is ADDED to the app built from sections
+0–6. Lotty's words: a panel showing the brain — the checking, the
+calibration, and whether it is correcting or not.
+
+WHAT IT SHOWS (every number computed live from the app's own stores —
+compareStore, danceBrainStore, TrainingRoundLog / SavedDanceEntry.rounds,
+the audit reports, and the DarkoNet slot from section 5; NOTHING is
+hard-coded, and any metric the app has not measured yet shows
+"not measured yet", never a placeholder number):
+
+(a) THE VERDICT LINE, at the top, in plain words:
+    "CORRECTING" when the latest benchmark/held-out compare shows the
+    active converter (hand-written or DarkoNet) beating the no-op
+    baseline (per-bone mean pose — the "dummy"); "NOT CORRECTING" when
+    it does not; "NO EXAM YET" before the first benchmark run.
+    Under it, the two numbers that decide it: converter error vs
+    baseline error, in the compare's own units, with the clip name.
+
+(b) PER-FRAME ERROR CHART: for the benchmark clip (the 1986 aerobics
+    segment in test-media), a line chart over all frames — converter
+    error vs baseline error, same computation as compareSourceAndRender
+    Tracks. Worst frame is marked and click-to-jumps the Frame Lab
+    compare view to that frame.
+
+(c) PER-BONE TABLE: every labeled bone — converter error, baseline
+    error, and a CORRECTING / NOT YET tag per bone. A bone the baseline
+    beats stays visibly NOT YET (spine_02 is the standing example).
+
+(d) CALIBRATION CHART: overallError across training rounds from the
+    stored round logs, for the selected library entry; gains listed
+    beside it (current value per gain, bounds 0.5–2.0).
+
+(e) AUDIT STRIP: the selected entry's audit — % clean / % repaired /
+    % unrecoverable, the questionable-frame reasons counted, and the
+    elbow-flip log (segment flips with frame ranges). Reference-only
+    entries are badged REFERENCE-ONLY with the trigger that fired
+    (error > 0.12 SW, or >10% unrecoverable).
+
+(f) PROOF CONTROLS (the panel can RUN its evidence, not just show it):
+    - "Run benchmark" — re-runs the benchmark clip through the active
+      converter + audit and refreshes (a)–(e).
+    - "Shuffle control" — trains/scores the same pipeline against
+      label-shuffled pairs for the stated short budget and shows the
+      resulting test error next to the real one. If the shuffled score
+      ever matches the real score, the verdict line must flip to
+      NOT CORRECTING with the reason "shuffle control failed".
+    - DarkoNet slot status: model file name, parameter count if the
+      ONNX metadata carries it, shadow-mode score vs the hand-written
+      converter, and which converter is ACTIVE.
+
+(g) VIDEO REVIEW + AUTO-PICK (Lotty, Dec 19, 2026): the Brain view
+    also hosts the feed reviewer. For each candidate video in the
+    Behavior Brain crawl results, the panel shows the brain's feedback:
+    detection %, mean visibility, leg visibility, pelvis travel, the
+    action the Pose Brain recognized (with confidence + evidence), and
+    a verdict — FEED / FEED-PARTIAL (window shown) / REJECTED with the
+    measured reason. AUTO-PICK toggle: when on, the reviewer scores
+    sliding 10–20 s windows and automatically queues the top windows
+    per category into the Seed pipeline (license filter still applies
+    FIRST — auto-pick never overrides a license rejection, and every
+    auto-pick is logged with its scores so Lotty can audit the picks).
+
+BUILDER'S NOTES: The reference implementation of this panel's math
+already exists outside the app (DarkoNet v0 verification, Dec 19 2026:
+test 18.75° vs baseline 36.75°, shuffle control 34.31°, per-bone table,
+calibration 0.121→0.026 SW over 8 rounds) — those numbers are the
+SPECIMEN of what the panel displays, not values to hard-code; the app
+computes its own from its own runs. Panel refreshes after any
+benchmark, calibration round, audit, or model change. Keep it one
+screen, no scrolling text walls: verdict, two charts, one table,
+audit strip, controls.
+
+================================================================
+ADDENDUM 2 — FACING SOLVER: chest, pelvis, turning (Lotty, Dec 19)
+================================================================
+
+8. FACING SOLVER — chest rotation, pelvis rotation, and turning are
+solved as ONE coupled problem, replacing any per-bone twist read.
+This extends Frame Lab section (b)'s twist-confidence rule and the
+accuracy stack's temporal solver; where they conflict, this section
+governs facing/twist only.
+
+MEASURED GROUND TRUTH (aerobics86 benchmark track, Dec 19 2026 —
+the specimen numbers; the app recomputes its own per clip):
+- Chest yaw and pelvis yaw, read independently, are NOISE: median
+  per-frame step 5.46° / 5.00°, max single-frame step 179° / 178°
+  (the shoulder/hip line flipping end-for-end), 28.0% / 23.6% of
+  frames stepping >10° in 1/24 s — physically impossible rotation.
+- The DIFFERENCE (chest minus pelvis = torso twist) is nearly clean
+  on the same data: range −21°..+29° (inside the anatomical ±50°),
+  median step 2.74°, only 1.3% of frames >15°. The two lines jitter
+  together; the noise is common-mode.
+
+THE SOLVER (in this order, per clip, before conversion):
+(a) FACING FROM THE DIFFERENCE + THE FEET: torso twist = chest yaw
+    minus pelvis yaw, computed per frame (never trust either absolute
+    yaw alone). Whole-body FACING (which way the person is turned) is
+    anchored on the pelvis line SMOOTHED over a 25-frame window AND
+    the feet: toe direction (ankle→toe vectors, landmarks 27–32)
+    votes on facing whenever foot visibility ≥ 0.5; when the pelvis
+    line and the feet disagree by >45°, the frame is flagged
+    "facing: contested" and the feet win (feet can't flip
+    end-for-end the way a 2-point line can).
+(b) UNWRAP + FLIP REPAIR: yaw sequences are unwrapped; any single-
+    frame step >45° is treated as a line-flip artifact, not motion —
+    the segment is re-anchored (±180°) to minimize total travel, and
+    the repair is logged with frame ranges (audit reason code
+    FACING_FLIP_REPAIRED). A clip whose repaired flips exceed 10% of
+    frames carries the fact on its Brain Panel audit strip.
+(c) TURN SEGMENTS: a TURN is a sustained facing change — cumulative
+    smoothed pelvis yaw moving ≥60° within 2 s with twist staying
+    inside anatomical bounds. Turns are first-class segments for the
+    Pose Brain: labeled "turn-left" / "turn-right" with start/end
+    facing, and the sequence builder may only cut INSIDE a turn at
+    its midpoint frame (the fastest rotation point), never blend
+    across a turn boundary.
+(d) HARD CAPS in conversion (extending the ROM table): torso twist
+    clamped to [−50°, +50°]; per-frame facing step clamped to 12°
+    (288°/s — faster than any real turn at 24 fps capture); chest and
+    pelvis yaw are NEVER written to the rig independently — the rig
+    gets pelvis facing + distributed twist (spine shares already in
+    the Bend Rule), so the chest inherits facing through the spine
+    chain. This is the structural fix: two noisy absolutes can no
+    longer fight inside the puppet.
+(e) PANEL: the Brain Panel (section 7) gains a FACING row per entry:
+    twist range, % flip-repaired frames, turns detected with their
+    directions — and the Frame Lab posture panel shows the twist
+    signal as chest-minus-pelvis (it already flags low confidence;
+    it now shows WHY).
+
+BUILDER'S NOTES: landmarks for the line reads are MediaPipe pose
+11/12 (shoulders) and 23/24 (hips), feet 27–32. All thresholds above
+are starting values from the benchmark specimen; per-clip recompute
+is expected. Nothing here relaxes the audit: facing-contested frames
+are questionable frames under section (h) and follow its repair
+ladder.
+
+================================================================
