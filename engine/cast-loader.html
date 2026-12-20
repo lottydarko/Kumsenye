@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kumsenye — Cast Loader (runs inside the app)</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #101014; color: #eee; margin: 0; padding: 32px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p { color: #aaa; max-width: 560px; line-height: 1.5; }
+  #log { background: #17171d; border: 1px solid #2a2a33; border-radius: 8px; padding: 16px; margin: 20px 0; min-height: 120px; font-family: ui-monospace, monospace; font-size: 13px; white-space: pre-wrap; }
+  .ok { color: #7ee787; } .err { color: #ff7b72; }
+  a.btn { display: inline-block; background: #7c5cff; color: #fff; padding: 12px 22px; border-radius: 8px; text-decoration: none; font-weight: 600; opacity: .35; pointer-events: none; }
+  a.btn.ready { opacity: 1; pointer-events: auto; }
+</style>
+</head>
+<body>
+<h1>Kumsenye — loading your cast</h1>
+<p>This one-time step stores the performer files (Lotty + the Formation cast + the idle clip) into the app on this computer. It runs once; after that the app starts with the cast already in. Keep this tab open until it says done.</p>
+<div id="mode" style="background:#17171d;border:1px solid #2a2a33;border-radius:8px;padding:12px 16px;margin:16px 0;font-size:14px;">Mode: checking…</div>
+<div id="log">Starting…</div>
+<a class="btn" id="go" href="APP_URL">Open Kumsenye →</a>
+
+<script>
+// Cast storage is per web-address (browser origin). This page can run in
+// two places, and the mode line says which one you're in:
+//  - on the app's own address (BEST — cast lands where the app reads it)
+//  - on the installer's local server (the cast is staged here; the app
+//    pulls it in the first time it opens, via the "installer bridge")
+const onInstaller = location.port === '8077';
+const CAST_BASE = new URLSearchParams(location.search).get('cast') || '';
+const castUrl = f => CAST_BASE ? CAST_BASE.replace(/\/$/,'') + '/' + f : f;
+document.getElementById('mode').innerHTML = onInstaller
+  ? 'Mode: <b>installer</b> — cast will be <b>staged</b> here. Then open the Kumsenye app: it picks the cast up automatically on first open.'
+  : 'Mode: <b>in-app</b> — cast is stored <b>directly</b> where the app reads it. Nothing else to do after this.';
+</script>
+<script>
+const FILES = [
+  { file: 'assets/lotty.vsplat',       kind: 'vsplat', key: 'lotty' },
+  { file: 'assets/sevan.vsplat',       kind: 'vsplat', key: 'sevan' },
+  { file: 'assets/paris.vsplat',       kind: 'vsplat', key: 'paris' },
+  { file: 'assets/belly.vsplat',       kind: 'vsplat', key: 'belly' },
+  { file: 'assets/bradley.vsplat',     kind: 'vsplat', key: 'bradley' },
+  { file: 'assets/bank-teller.vsplat', kind: 'vsplat', key: 'bank-teller' },
+  { file: 'assets/standing-idle.glb',  kind: 'idle',   key: 'standing-idle' },
+];
+const logEl = document.getElementById('log');
+const log = (msg, cls) => { const s = document.createElement('span'); if (cls) s.className = cls; s.textContent = msg + '\n'; logEl.appendChild(s); };
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('kumsenye_stage_assets_v1', 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('vsplats')) db.createObjectStore('vsplats');
+      if (!db.objectStoreNames.contains('idle')) db.createObjectStore('idle');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function put(db, store, key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value, key);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+(async () => {
+  logEl.textContent = '';
+  try {
+    const db = await openDb();
+    for (const f of FILES) {
+      const res = await fetch(castUrl(f.file));
+      if (!res.ok) throw new Error(f.file + ' -> HTTP ' + res.status);
+      const buffer = await res.arrayBuffer();
+      const name = f.file.split('/').pop();
+      await put(db, f.kind === 'vsplat' ? 'vsplats' : 'idle', f.key, { name, buffer });
+      log('✓ ' + name + ' → ' + f.key, 'ok');
+    }
+    db.close();
+    if (onInstaller) {
+      log('\nDone — cast STAGED. Now open the Kumsenye app and keep this installer window open: the app grabs the cast from here on its first open.', 'ok');
+    } else {
+      log('\nDone — the whole cast is loaded. Open the app and they are on stage.', 'ok');
+    }
+    document.getElementById('go').classList.add('ready');
+  } catch (e) {
+    log('\nStopped: ' + e.message, 'err');
+    log('Serve this folder over http://localhost (see README) — file:// cannot store the cast.', 'err');
+  }
+})();
+</script>
+</body>
+</html>

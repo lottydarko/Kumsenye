@@ -1,0 +1,36 @@
+AMENDMENT — host the Cast Loader inside the app. Change nothing else.
+
+Why: if the cast loader page lives INSIDE the app (same origin), storing
+the cast is direct — no installer .exe, no local server, no bridge. The
+friend just opens a page in Chrome, signed into the shared app, and the
+cast lands in the app's own storage. The .exe route stays as a fallback
+for offline/local use; this becomes the main route.
+
+Build:
+
+1. Add a static page to the app at /cast-loader.html — Muse supplies
+   the file (cast-loader.html, already written and tested against the
+   app's real storage schema: IndexedDB "kumsenye_stage_assets_v1",
+   stores "vsplats"/"idle", keys = cast ids). Serve it as a static
+   asset exactly as provided; do not rewrite its storage code.
+
+2. The page takes the cast files' location from a query parameter:
+   ?cast=<base URL of a folder containing the 7 files>
+   (lotty/sevan/paris/belly/bradley/bank-teller .vsplat +
+   standing-idle.glb). If no parameter is given, it defaults to the
+   relative path "cast/" — so also support a /cast/ folder in the app
+   itself if the files are ever hosted with the app.
+
+3. Add a nav entry or button in the app: "Load Cast" → opens
+   /cast-loader.html. The page already detects whether it is running
+   in-app (direct store) vs on the installer (staging) and labels
+   itself honestly.
+
+4. Nothing else changes: the loader writes through the same
+   {name, buffer} record shape loadAllStageAssets() reads, so after
+   loading, a normal app restart shows the full cast on stage.
+
+Success test: on a fresh browser profile, open the shared app, click
+Load Cast, paste/keep the cast URL, run it — all 7 files report ✓,
+then reload the app: Lotty + the Formation five are on stage with zero
+file picking and zero downloads outside the browser.
