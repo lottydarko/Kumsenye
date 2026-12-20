@@ -1,0 +1,65 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 26: HOME IS THE STRING
+(The dashboard is the living string of learned animations.)
+Paste into the SAME Kumsenye Studio project, AFTER the 10-fragment
+Full Compile v2 run completes. Lotty's direction, Dec 20, 2026:
+"the animation string needs to be the first default home page,
+automatically turning animations and learning different things —
+that's my dashboard."
+
+THE RULE
+The app OPENS on the string. The first thing seen, every time, is
+the dashboard: the living string of learned animations (Amendment
+18) already playing, the machine visibly learning around it.
+No landing page, no menu first, no pressing anything. If the app
+is open, the dashboard is alive.
+
+THE DASHBOARD (Amendment 17's center-stage layout, promoted to home)
+- CENTER STAGE: the current cast member performing the living
+  string — learned animations strung and turning automatically,
+  one into the next, captioned per clip (source + confidence +
+  Preservation line). It never sits still: when the string ends
+  it turns again from the top, re-sewn (Amendment 18 rules).
+- THE STATE WORD, large: CAPTURING / CHECKING / TRAINING /
+  PERFORMING (Amendment 18) — what the machine is doing RIGHT NOW.
+- LEARNING, IN VIEW: whatever is being learned at this moment
+  shows on the dashboard as a live side-by-side strip (Amendment
+  25): source left, character emulating right, error ticking.
+  When nothing is mid-learn, the strip shows the crawl: what
+  category is being hunted and what it found last.
+- BRAIN STRIP (Amendment 17, always on the dashboard): trusted
+  seconds total, DarkoNet version + measured score, per-cast
+  RIG and CONTAINMENT verdicts (Amendments 17/23), and the
+  Library counts per category.
+- Everything else — Mocap, Behavior Brain, Viewer, Oral, Timeline,
+  Heads, all rooms — is ONE click from the dashboard. The
+  dashboard is a stage with doors, not a wall.
+
+BEHAVIOR
+- Rotation is automatic and honest: only CHECK-PASSED learned
+  animations turn in the string (Amendment 18 quarantine rules).
+  A clip that fails later leaves the string at the next re-sew,
+  and the dashboard's count changes to match — the numbers on
+  screen are always the real current numbers.
+- Cast rotation: the string's performer can be switched from the
+  dashboard (any cast member whose rig + containment pass);
+  the machine's own default is Lotty.
+- The dashboard survives idleness: left open for an hour, it is
+  still turning animations and still learning — glanceable from
+  across the room, per Amendment 18's purpose.
+- Fresh-app honesty: on a truly empty library, the stage shows
+  the crawl starting and the state word CAPTURING — never a
+  fake performance standing in for learning that hasn't happened.
+
+Builder's Notes
+- This amendment changes the DEFAULT ROUTE and composes existing
+  pieces (17 layout, 18 stringing, 25 side-by-side, Brain strip).
+  It builds no new pipeline and changes no gate.
+- Frozen, do not touch: Amendments 14–25, the tooth canon,
+  GAIN 2.0, all honesty rules.
+- Proof it works: (1) open the app cold — the string is playing
+  before any click, state word showing, Brain strip live;
+  (2) teach one new clip while watching the dashboard — the
+  side-by-side strip shows it learning, and once it passes, it
+  appears in the string's rotation without a refresh; (3) leave
+  it open 10 minutes untouched — still turning, still learning,
+  counts current.
