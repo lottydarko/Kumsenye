@@ -1,0 +1,88 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 21: POCKET LAW, BREATH, AND
+MEASURED PERFORMANCE
+Paste into the SAME Kumsenye Studio project, after Amendment 20.
+Contains: the app's stated goal (Lotty, Dec 20, 2026), Pocket Law,
+Breath, and the measurement system that proves all of it in real
+performance.
+
+PART 0 — THE GOAL OF THIS APP (write it on the Brain strip, verbatim)
+"Transform and preserve the energy, movement, and presentation of
+live performance."
+Everything in this app is judged against that sentence. A feature
+that does not help transform a live performance, or does not help
+preserve what made it alive, does not belong here. And preservation
+is a MEASURED claim, never a vibe — Part 3 is how we measure it.
+
+PART 1 — POCKET LAW (Amendment 20, generalized)
+The mouth pocket proved the rule: things fail when they float in open
+space. Now the law applies to the whole body:
+- Every moving part sits in a container built for it: eyeballs in
+  socket pockets, teeth and tongue in the mouth pocket, each bone's
+  head in its joint socket, hands close into grip pockets around
+  what they hold.
+- A part outside its container is a containment FAIL, clamped back
+  by the same rule the mouth uses: the container wins over every
+  pose, preset, and driven value.
+- X-ray view can outline any pocket on demand, so seating anywhere
+  on the body is checkable at a glance.
+
+PART 2 — BREATH
+The body breathes. Quietly, always, and sized to the moment:
+- At rest: a slow, visible breath — chest rise, shoulder settle,
+  roughly 12–16 breaths per minute, never mechanical-perfect:
+  slight natural variation, breath to breath.
+- With effort: breath follows the action — in before a lift, out
+  on the effort, faster after exertion, settling back to rest.
+- With speech: breath at phrase boundaries; a line never runs
+  through a breath that should have happened.
+- Breath is a layer ON TOP of performed motion, never instead of
+  it: it must never flatten, delay, or overwrite a learned movement.
+  If breath and performance fight, performance wins and breath
+  waits for the next gap.
+
+PART 3 — MEASURE IT IN REAL PERFORMANCE
+Every claim of preservation gets a number, computed the same way on
+archive clips AND on live capture, in real time, on the stage:
+- ENERGY RETAINED %: the motion-energy curve (sum of joint speeds,
+  weighted to the big movers) of the performance vs the source.
+  Peaks must survive: report PEAK RETENTION separately — a
+  performance that keeps the average but flattens the peaks has
+  lost the energy, and the score must say so.
+- MOVEMENT ERROR: the existing shoulder-width-normalized joint
+  error (Compare station), reported per clip, per body region.
+- TIMING DRIFT: rhythm events (steps, beats, gesture hits) in the
+  performance vs the source, in milliseconds — the performance must
+  keep the performer's timing, not a smoothed average of it.
+- PRESENTATION: facing error (Facing Solver), chest-openness and
+  head-height deltas — how the performer presents to the room is
+  part of the performance and gets measured like everything else.
+- BREATH SYNC: performed breath rate vs the source's visible
+  breath rate where the source shows one; where it doesn't, breath
+  presence + rate band is reported instead of a fake match.
+- These five roll up into ONE line on the stage caption and Brain
+  strip: PRESERVATION — Energy 94% (peaks 91%) · Movement 0.04 SW ·
+  Timing ±38 ms · Presentation 3.1° · Breath synced.
+  A clip may not be called "learned" in the Library without this
+  line measured and stored. Live sessions show the same line,
+  updating as the performer moves — this is the app's report card,
+  readable at a glance, honest when it's bad.
+
+Builder's Notes
+- Thresholds start as REPORTING, not gates, for one full round of
+  real clips — except: energy peak retention under 70% or timing
+  drift over ±150 ms flags the clip PRESERVATION WEAK on its Library
+  entry. After the first round of real numbers, Lotty sets the hard
+  gates from evidence, not guesses.
+- All measurements compare against the SOURCE performance (the
+  capture), never against an idealized body. We preserve THIS
+  performer, not a corrected one.
+- Frozen, do not touch: Amendments 14–20, the tooth canon, GAIN 2.0,
+  all gates and license rules, DarkoNet architecture/contract.
+- Proof it works: (1) one archive clip end-to-end with its full
+  PRESERVATION line printed on the caption; (2) one LIVE capture —
+  Lotty performs 10 seconds into the camera and the same five
+  numbers appear, live; (3) x-ray still showing three pockets
+  (eye socket, mouth, one joint) with their parts seated inside;
+  (4) a 20-second idle-to-action clip where breath is visible at
+  rest and follows the effort — and the movement error with breath
+  ON is no worse than with breath OFF.
