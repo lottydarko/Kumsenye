@@ -1,0 +1,37 @@
+AMENDMENT — add the "Installer Bridge" to the app. Change nothing else.
+
+Why: the cast preload page runs on the installer's local server
+(http://127.0.0.1:8077), but browser storage is per-origin — the app
+cannot read what the preload stored there. The app must pull the cast
+in itself, from the local installer server, the first time it opens on
+a new machine. The installer server already sends
+Access-Control-Allow-Origin: * and answers on 127.0.0.1, localhost,
+and [::1].
+
+Add this to the app (App startup, next to the existing
+loadAllStageAssets() call):
+
+1. After loadAllStageAssets() resolves, check whether any SEED_CAST
+   vsplat is missing from the loaded set.
+2. If all are present, do nothing (normal path, no network calls).
+3. If some are missing, probe the installer bridge:
+   GET http://127.0.0.1:8077/assets/<file> for each missing cast file,
+   using the SAME filename matching the ingest path already uses
+   (cast id appears in the filename; the idle clip is standing-idle.glb):
+     lotty.vsplat, sevan.vsplat, paris.vsplat, belly.vsplat,
+     bradley.vsplat, bank-teller.vsplat, standing-idle.glb
+4. For each file that comes back (HTTP 200), save it through the
+   existing saveStageVSplat(castId, asset) / saveStageIdle(asset)
+   functions and merge it into the shared stage state exactly like a
+   manual ingest — then show the existing "Saved stage assets" notice
+   naming what arrived.
+5. If the probe fails (server not running, 404, network error), stay
+   completely silent — no error banner, no console spam beyond one
+   debug line. The manual file-ingest path remains the fallback.
+6. Probe at most once per app load, and only for missing cast. Never
+   overwrite a vsplat that is already stored.
+
+Success test: on a fresh browser profile with the installer .exe
+running, open the app — within a few seconds the whole cast (Lotty +
+Formation five + idle) is on stage with zero file picking. With the
+installer closed, the app behaves exactly as it does today.
