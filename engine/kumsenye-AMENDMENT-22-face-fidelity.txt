@@ -1,0 +1,84 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 22: FACE FIDELITY
+(The Emotion Dial stays close to the person's own face; muscle
+detection, organization, detection, and imitation/simulation
+punched up.)
+Paste into the SAME Kumsenye Studio project, after Amendment 21.
+Lotty's direction, Dec 20, 2026.
+
+THE RULE FOR THE EMOTION DIAL
+The dial never invents a face. Everything it produces stays AS CLOSE
+TO THE PERSON'S OWN FACE as the data allows:
+- The dial blends ONLY between expressions actually captured from
+  THAT person — their own recorded face, their own muscle patterns.
+  No generic expression presets, no stock smiles, no other face's
+  idea of an emotion, ever.
+- If the dial is turned somewhere the person's captures don't reach,
+  it stops at the edge of their real data and says so on the caption
+  (OUT OF CAPTURED RANGE) instead of fabricating the rest.
+- Every character gets this from their OWN captures. Lotty's dial is
+  built from Lotty's face. Nobody shares a dial.
+
+MUSCLE DETECTION (punch up #1)
+- Detection works at MUSCLE level, not just the four summary
+  channels: brow (raise/furrow), eyelids, cheeks, nose, lip corners,
+  lips, jaw, chin — each muscle group detected and valued separately,
+  per frame, with its own confidence.
+- The existing face contract (jawOpen, mouthWide, browRaise, blink)
+  stays as the OUTPUT the rig consumes — but it is now DERIVED from
+  the muscle layer, never tracked directly. When a summary value
+  moves, the app can show WHICH muscles moved it.
+- A muscle group under confidence is flagged by name in the check —
+  "left cheek weak" is a report; a silent average is not.
+
+ORGANIZATION (punch up #2)
+- Every person's face data lives in ONE Face Library, organized by
+  muscle group and by expression: each captured expression is a
+  named entry (what the face is doing, in plain words), showing its
+  muscle recipe — which groups fire, how hard, in what balance.
+- Expressions are comparable inside the library: pick any two and
+  see the muscle-by-muscle difference. The Emotion Dial's range IS
+  this library — its ends are the person's real captured extremes.
+- New captures file themselves into the library automatically
+  (Amendment 18 rules): captured, checked, organized, dial range
+  updated — no manual sorting.
+
+DETECTION, OVERALL (punch up #3)
+- Face detection quality goes up across the board: denser landmarks
+  where the source allows, per-muscle confidence on every frame,
+  and detection % reported PER MUSCLE GROUP on the Brain strip for
+  face work — not one blended number that can hide a dead region.
+- Occlusion and profile angles degrade honestly: the affected
+  muscle groups report low confidence and their values are HELD
+  OUT of training and the dial until seen cleanly again.
+
+IMITATION / SIMULATION (punch up #4)
+- The rig imitates at muscle level: a captured muscle pattern drives
+  the character's corresponding muscle groups, so the simulation
+  reproduces HOW the person's face makes the expression — the order
+  muscles fire, the asymmetries, the habits (one corner higher,
+  brow leading the smile) — not just the final shape.
+- Asymmetry is data, not error: the person's real left/right
+  differences are preserved and performed. Never mirror-average a
+  face into symmetry.
+- Imitation is MEASURED and joins the Preservation line for face
+  work: per-muscle-group imitation error (source vs performed),
+  reported as FACE — brow .03 · cheeks .05 · corners .04 · jaw .02 —
+  so a face that moves "about right" but with the wrong muscles
+  scores visibly worse than one that truly imitates.
+
+Builder's Notes
+- Frozen, do not touch: GAIN 2.0; jaw/lip/corner/blink bone values
+  and caps (Amendments 15–16, 20–21); the face contract's shape —
+  it gains the muscle layer UNDER it, its fields do not change.
+- Muscle detection runs on the same captures the app already takes;
+  no new hardware, no paid services. Where a source genuinely
+  cannot resolve a muscle group, the honest low-confidence report
+  IS the correct output.
+- Proof it works: (1) Lotty's Face Library on screen — expressions
+  organized by muscle group, one entry open showing its recipe;
+  (2) the Emotion Dial turned end to end on Lotty, every frame of
+  the sweep traceable to his own captures, OUT OF CAPTURED RANGE
+  shown where the data ends; (3) one live imitation — Lotty makes
+  a face into the camera, the character answers with the same
+  muscles, asymmetries included, and the FACE line prints its
+  per-muscle scores.
