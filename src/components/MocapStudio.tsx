@@ -24,7 +24,7 @@ import {
   saveCompareSession,
   type CompareSession,
 } from '../lib/compareStore';
-import { evaluateFaceDriver } from '../lib/driver';
+import { evaluateFaceDriver, validatePerformanceOrFaceRig } from '../lib/driver';
 import {
   appendTrainingSample,
   clearSavedCalibration,
@@ -59,13 +59,25 @@ import {
 } from '../lib/faceTracker';
 import { computeComparisonStats } from '../lib/lipCalibration';
 import {
+  createPoseTracker,
+  drawPoseFramingOverlay,
+  EMPTY_BODY_POSE,
+  type LiveBodyPose,
+  type MediaPipePoseTracker,
+  type RigRestSnapshot,
+} from '../lib/poseTracker';
+import {
   DRIVER_GAIN,
   KUMSENYE_FPS,
+  type BodyBoneEulerMap,
+  type BodyFraming,
   type CastHead,
   type FaceFrame,
   type FullLipFrame,
   type FullLipRigFile,
   type HeadLandmarks,
+  type PerformanceFrame,
+  type PerformanceRigFile,
   type RigLibraryEntry,
 } from '../types/kumsenye';
 import { CompareLab } from './CompareLab';
@@ -159,6 +171,9 @@ interface MocapStudioProps {
   selectedDialogueLabel: string | null;
   landmarkOverrides?: Record<string, HeadLandmarks>;
   onUpdateLandmarks?: (castId: string, next: HeadLandmarks | null) => void;
+  sharedVsplatFiles?: Record<string, BinaryAsset>;
+  sharedIdleFile?: BinaryAsset | null;
+  onIngestStageFiles?: (files: File[]) => Promise<void>;
   onSaveRigToLibrary: (
     entry: RigLibraryEntry,
     bindToSelected: boolean,
@@ -199,6 +214,19 @@ function toFullLipFrame(expr: LiveExpression): FullLipFrame {
     mouthFunnel: expr.mouthFunnel,
     mouthPress: expr.mouthPress,
     mouthRoll: expr.mouthRoll,
+    mouthRollUpper: expr.mouthRollUpper,
+    mouthRollLower: expr.mouthRollLower,
+    mouthShrugUpper: expr.mouthShrugUpper,
+    mouthShrugLower: expr.mouthShrugLower,
+    mouthUpperUp: expr.mouthUpperUp,
+    mouthLowerDown: expr.mouthLowerDown,
+    mouthStretchLeft: expr.mouthStretchLeft,
+    mouthStretchRight: expr.mouthStretchRight,
+    tongueOut: expr.tongueOut,
+    cheekPuff: expr.cheekPuff,
+    jawForward: expr.jawForward,
+    isRestingFace: expr.isRestingFace,
+    restConfidence: expr.restConfidence,
     mouthShape: expr.mouthShape,
   };
 }
@@ -238,7 +266,20 @@ function fullLipToLiveExpr(f: FullLipFrame): LiveExpression {
     mouthFunnel: f.mouthFunnel ?? 0,
     mouthPress: f.mouthPress ?? 0,
     mouthRoll: f.mouthRoll ?? 0,
-    mouthShape: f.mouthShape ?? 'Neutral',
+    mouthRollUpper: f.mouthRollUpper ?? f.mouthRoll ?? 0,
+    mouthRollLower: f.mouthRollLower ?? f.mouthRoll ?? 0,
+    mouthShrugUpper: f.mouthShrugUpper ?? 0,
+    mouthShrugLower: f.mouthShrugLower ?? 0,
+    mouthUpperUp: f.mouthUpperUp ?? 0,
+    mouthLowerDown: f.mouthLowerDown ?? 0,
+    mouthStretchLeft: f.mouthStretchLeft ?? 0,
+    mouthStretchRight: f.mouthStretchRight ?? 0,
+    tongueOut: f.tongueOut ?? 0,
+    cheekPuff: f.cheekPuff ?? 0,
+    jawForward: f.jawForward ?? 0,
+    isRestingFace: f.isRestingFace ?? false,
+    restConfidence: f.restConfidence ?? 1,
+    mouthShape: f.mouthShape ?? 'Rest · Neutral',
   };
 }
 
@@ -307,6 +348,19 @@ function smoothExpression(
     mouthFunnel: apply(raw.mouthFunnel, neutral.mouthFunnel, sensitivity),
     mouthPress: apply(raw.mouthPress, neutral.mouthPress, sensitivity),
     mouthRoll: apply(raw.mouthRoll, neutral.mouthRoll, sensitivity),
+    mouthRollUpper: apply(raw.mouthRollUpper, neutral.mouthRollUpper, sensitivity),
+    mouthRollLower: apply(raw.mouthRollLower, neutral.mouthRollLower, sensitivity),
+    mouthShrugUpper: apply(raw.mouthShrugUpper, neutral.mouthShrugUpper, sensitivity),
+    mouthShrugLower: apply(raw.mouthShrugLower, neutral.mouthShrugLower, sensitivity),
+    mouthUpperUp: apply(raw.mouthUpperUp, neutral.mouthUpperUp, sensitivity),
+    mouthLowerDown: apply(raw.mouthLowerDown, neutral.mouthLowerDown, sensitivity),
+    mouthStretchLeft: apply(raw.mouthStretchLeft, neutral.mouthStretchLeft, sensitivity),
+    mouthStretchRight: apply(raw.mouthStretchRight, neutral.mouthStretchRight, sensitivity),
+    tongueOut: apply(raw.tongueOut, neutral.tongueOut, sensitivity),
+    cheekPuff: apply(raw.cheekPuff, neutral.cheekPuff, sensitivity),
+    jawForward: apply(raw.jawForward, neutral.jawForward, sensitivity),
+    isRestingFace: raw.isRestingFace,
+    restConfidence: raw.restConfidence,
     mouthShape: raw.mouthShape,
   };
 }
@@ -331,6 +385,9 @@ function matchCastIdFromFilename(fileName: string, vsplatCast: CastHead[]): stri
 export function MocapStudio({
   cast,
   selectedDialogueLabel,
+  sharedVsplatFiles,
+  sharedIdleFile,
+  onIngestStageFiles,
   onSaveRigToLibrary,
 }: MocapStudioProps) {
   const vsplatCast = cast.filter((c) => c.kind === 'vsplat');
@@ -343,7 +400,15 @@ export function MocapStudio({
   const [lowLight, setLowLight] = useState(false);
   const [testingFace, setTestingFace] = useState(true);
   const [showBoneMesh, setShowBoneMesh] = useState(false);
-  const [showLipMesh, setShowLipMesh] = useState(true);
+  const [showLipMesh, setShowLipMesh] = useState(false);
+  const [showOralRig, setShowOralRig] = useState<boolean>(() => {
+    try {
+      const v = window.localStorage.getItem('kumsenye_show_oral_rig');
+      return v === null ? true : v === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [lipOffsetY, setLipOffsetY] = useState<number>(() => {
     try {
       const v = Number(window.localStorage.getItem('kumsenye_lip_offset_y') ?? '0');
@@ -405,8 +470,12 @@ export function MocapStudio({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Real Pinoc .vsplat binaries + shared standing-idle.glb clip
-  const [vsplatFiles, setVsplatFiles] = useState<Record<string, BinaryAsset>>({});
-  const [idleFile, setIdleFile] = useState<BinaryAsset | null>(null);
+  const [localVsplatFiles, setLocalVsplatFiles] = useState<Record<string, BinaryAsset>>({});
+  const [localIdleFile, setLocalIdleFile] = useState<BinaryAsset | null>(null);
+  const vsplatFiles = sharedVsplatFiles ?? localVsplatFiles;
+  const idleFile = sharedIdleFile !== undefined ? sharedIdleFile : localIdleFile;
+  const setVsplatFiles = setLocalVsplatFiles;
+  const setIdleFile = setLocalIdleFile;
   const [stageReport, setStageReport] = useState<VSplatAssetReport>(EMPTY_VSPLAT_REPORT);
 
   // Source states
@@ -418,12 +487,23 @@ export function MocapStudio({
   const [audioInfo, setAudioInfo] = useState<{ name: string; url: string } | null>(null);
   const [mediaBusy, setMediaBusy] = useState(false);
 
-  // Expression & recording state
+  // Expression, body pose & combined recording state
   const [liveExpr, setLiveExpr] = useState<LiveExpression>(NEUTRAL_EXPRESSION);
+  const [liveBodyPose, setLiveBodyPose] = useState<BodyBoneEulerMap | null>(null);
+  const [livePelvisSway, setLivePelvisSway] = useState<[number, number, number] | null>(null);
+  const [bodyFraming, setBodyFraming] = useState<BodyFraming>('none');
+  const [poseStatus, setPoseStatus] = useState<'idle' | 'loading' | 'active' | 'error'>('idle');
+  const [poseError, setPoseError] = useState<string | null>(null);
+  const [videoMirror, setVideoMirror] = useState(false);
+  const [videoPeopleCount, setVideoPeopleCount] = useState(0);
+  const [customDancerLocked, setCustomDancerLocked] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recCount, setRecCount] = useState(0);
   const [recordedFrames, setRecordedFrames] = useState<FaceFrame[]>([]);
   const [fullLipFrames, setFullLipFrames] = useState<FullLipFrame[]>([]);
+  const [recordedBodyFrames, setRecordedBodyFrames] = useState<BodyBoneEulerMap[]>([]);
+  const [recordedPelvisSway, setRecordedPelvisSway] = useState<([number, number, number] | null)[]>([]);
+  const [recordedAudioRef, setRecordedAudioRef] = useState<{ name: string; url: string } | null>(null);
   const [takeName, setTakeName] = useState('mocap_take_01');
   const [playingTake, setPlayingTake] = useState(false);
   const [playbackIdx, setPlaybackIdx] = useState(0);
@@ -443,15 +523,24 @@ export function MocapStudio({
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const trackerRef = useRef<MediaPipeFaceTracker | null>(null);
+  const poseTrackerRef = useRef<MediaPipePoseTracker | null>(null);
+  const rigRestSnapshotRef = useRef<RigRestSnapshot | null>(null);
+  const latestBodyPoseRef = useRef<LiveBodyPose>(EMPTY_BODY_POSE);
   const fileVideoInputRef = useRef<HTMLInputElement>(null);
   const fileAudioInputRef = useRef<HTMLInputElement>(null);
   const fileVSplatInputRef = useRef<HTMLInputElement>(null);
   const fileIdleInputRef = useRef<HTMLInputElement>(null);
+  const fileRigImportRef = useRef<HTMLInputElement>(null);
   const videoFileRef = useRef<File | null>(null);
   const videoFallbackRigRef = useRef<FaceFrame[]>([]);
   const recBufferRef = useRef<FaceFrame[]>([]);
   const fullLipBufferRef = useRef<FullLipFrame[]>([]);
+  const recBodyBufferRef = useRef<BodyBoneEulerMap[]>([]);
+  const recSwayBufferRef = useRef<([number, number, number] | null)[]>([]);
   const rawSampleBufferRef = useRef<(RawLipSample | null)[]>([]);
+  const cancelAnalyzeRef = useRef(false);
+  const videoMirrorRef = useRef(videoMirror);
+  videoMirrorRef.current = videoMirror;
   const latestRawSampleRef = useRef<RawLipSample | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -492,6 +581,16 @@ export function MocapStudio({
       trackerRef.current.close();
       trackerRef.current = null;
     }
+    if (poseTrackerRef.current) {
+      poseTrackerRef.current.close();
+      poseTrackerRef.current = null;
+    }
+    latestBodyPoseRef.current = EMPTY_BODY_POSE;
+    setLiveBodyPose(null);
+    setLivePelvisSway(null);
+    setBodyFraming('none');
+    setPoseStatus('idle');
+    setPoseError(null);
     if (camVideoRef.current) {
       camVideoRef.current.srcObject = null;
     }
@@ -504,6 +603,7 @@ export function MocapStudio({
       isRecordingRef.current = false;
       setIsRecording(false);
       setRecordedFrames(recBufferRef.current.slice());
+      setRecordedBodyFrames(recBodyBufferRef.current.slice());
     }
   }, []);
 
@@ -569,20 +669,26 @@ export function MocapStudio({
       }
 
       if (Object.keys(nextVSplats).length > 0) {
-        setVsplatFiles((prev) => ({ ...prev, ...nextVSplats }));
+        if (onIngestStageFiles) {
+          await onIngestStageFiles(files);
+        } else {
+          setVsplatFiles((prev) => ({ ...prev, ...nextVSplats }));
+        }
         const matchedKeys = Object.keys(nextVSplats);
         if (!matchedKeys.includes(targetCastId)) {
           setTargetCastId(matchedKeys[0]);
         }
+      } else if (nextIdle && onIngestStageFiles) {
+        await onIngestStageFiles(files);
       }
-      if (nextIdle) {
+      if (nextIdle && !onIngestStageFiles) {
         setIdleFile(nextIdle);
       }
       if (attachedNames.length > 0) {
         setStatusMessage(`Attached ${attachedNames.join(', ')}`);
       }
     },
-    [activeHead, targetCastId, vsplatCast]
+    [activeHead, targetCastId, vsplatCast, onIngestStageFiles]
   );
 
   const switchMode = (next: InputMode) => {
@@ -877,15 +983,30 @@ export function MocapStudio({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 60 },
-          facingMode: 'user',
-        },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        // Capture microphone audio alongside video for one-take face + body + audio recording
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 60 },
+            facingMode: 'user',
+          },
+          audio: true,
+        });
+      } catch {
+        // Fall back cleanly to video-only if mic is denied or absent
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 60 },
+            facingMode: 'user',
+          },
+          audio: false,
+        });
+      }
       streamRef.current = stream;
       if (camVideoRef.current) {
         camVideoRef.current.srcObject = stream;
@@ -893,6 +1014,29 @@ export function MocapStudio({
       }
       trackerRef.current = await createFaceTracker('VIDEO', true);
       setCamState('active');
+      // Load MediaPipe Pose Landmarker alongside Face Landmarker on the same feed.
+      // If Pose fails to load, surface the error clearly and keep Face mocap + Record working alone.
+      setPoseStatus('loading');
+      setPoseError(null);
+      createPoseTracker()
+        .then((pt) => {
+          if (!streamRef.current) {
+            pt.close();
+            return;
+          }
+          poseTrackerRef.current = pt;
+          setPoseStatus('active');
+          setPoseError(null);
+        })
+        .catch((err) => {
+          if (!streamRef.current) return;
+          setPoseStatus('error');
+          setPoseError(
+            err instanceof Error
+              ? `Pose Landmarker failed: ${err.message} — face mocap continues alone.`
+              : 'Pose Landmarker failed to load — face mocap continues alone.'
+          );
+        });
     } catch (err) {
       stopTrackerAndCamera();
       setErrorMessage(
@@ -969,6 +1113,37 @@ export function MocapStudio({
           }
         }
 
+        // Run Pose Landmarker (33 world landmarks) on the exact same camera frame
+        const poseTracker = poseTrackerRef.current;
+        if (poseTracker) {
+          const bPose = poseTracker.detectVideoFrame(
+            video,
+            now,
+            rigRestSnapshotRef.current,
+            true
+          );
+          latestBodyPoseRef.current = bPose;
+          setBodyFraming((prev) => (prev === bPose.framing ? prev : bPose.framing));
+          setLiveBodyPose(Object.keys(bPose.bones).length > 0 ? bPose.bones : null);
+          setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
+
+          // Draw framing outline (green = full, amber = waist-up) + tracked skeleton on top of overlay
+          const ov = camOverlayRef.current;
+          if (ov) {
+            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+              ov.width = video.videoWidth;
+              ov.height = video.videoHeight;
+            }
+            const oCtx = ov.getContext('2d');
+            if (oCtx) {
+              if (!expression) {
+                oCtx.clearRect(0, 0, ov.width, ov.height);
+              }
+              drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, true);
+            }
+          }
+        }
+
         if (typeof avgLuma === 'number') {
           const isDark = avgLuma < 58;
           if (isDark !== lastLowLight) {
@@ -982,6 +1157,13 @@ export function MocapStudio({
         lastRecMs = now;
         recBufferRef.current.push({ ...latestExprRef.current.frame });
         fullLipBufferRef.current.push(toFullLipFrame(latestExprRef.current));
+        // Only record body bones actually tracked on this frame (waist-up omits legs & pelvis)
+        recBodyBufferRef.current.push({ ...latestBodyPoseRef.current.bones });
+        recSwayBufferRef.current.push(
+          latestBodyPoseRef.current.framing === 'full' && latestBodyPoseRef.current.pelvisSway
+            ? [...latestBodyPoseRef.current.pelvisSway]
+            : null
+        );
         rawSampleBufferRef.current.push(
           latestRawSampleRef.current ? { ...latestRawSampleRef.current } : null
         );
@@ -1023,8 +1205,14 @@ export function MocapStudio({
     setAudioInfo(null);
     setRecordedFrames([]);
     setFullLipFrames([]);
+    setRecordedBodyFrames([]);
+    setRecordedPelvisSway([]);
+    setVideoPeopleCount(0);
+    setCustomDancerLocked(false);
     recBufferRef.current = [];
     fullLipBufferRef.current = [];
+    recBodyBufferRef.current = [];
+    recSwayBufferRef.current = [];
     rawSampleBufferRef.current = [];
     setRecCount(0);
 
@@ -1035,16 +1223,45 @@ export function MocapStudio({
       videoFallbackRigRef.current = [];
     }
 
+    let faceOk = false;
     try {
       trackerRef.current = await createFaceTracker('VIDEO', false);
       setVideoTrackerReady(true);
-      setStatusMessage('Ready — press Play Video.');
+      faceOk = true;
     } catch {
       setVideoTrackerReady(false);
-      setStatusMessage('Using audio lip-sync fallback for this video.');
-    } finally {
-      setMediaBusy(false);
     }
+
+    // Load multi-dancer Pose Landmarker (tracks up to 4 people, locks onto main dancer in front)
+    setPoseStatus('loading');
+    setPoseError(null);
+    let poseOk = false;
+    try {
+      poseTrackerRef.current = await createPoseTracker({ numPoses: 4 });
+      setPoseStatus('active');
+      poseOk = true;
+    } catch (err) {
+      setPoseStatus('error');
+      setPoseError(
+        err instanceof Error
+          ? `Pose Landmarker failed: ${err.message} — face/audio still active.`
+          : 'Pose Landmarker failed to load — face/audio still active.'
+      );
+    }
+
+    if (poseOk) {
+      setCameraMode('body');
+      setStatusMessage(
+        faceOk
+          ? 'Ready — click Copy Main Dancer to extract full choreography, or Play Video.'
+          : 'Body tracker ready — click Copy Main Dancer to copy the front dancer.'
+      );
+    } else if (faceOk) {
+      setStatusMessage('Face tracker ready — press Play Video.');
+    } else {
+      setStatusMessage('Using audio lip-sync fallback for this video.');
+    }
+    setMediaBusy(false);
   };
 
   useEffect(() => {
@@ -1065,11 +1282,14 @@ export function MocapStudio({
       if (video.readyState >= 2 && video.currentTime !== lastTime) {
         lastTime = video.currentTime;
         let nextExpr: LiveExpression | undefined;
+        let drewFace = false;
+        const mMirror = videoMirrorRef.current;
 
         if (trackerRef.current && videoTrackerReady) {
           const { landmarks, expression, features, aiPrediction, rawSample } =
             trackerRef.current.detectVideoFrame(video, now, true, trainedModelRef.current);
-          drawDots(mediaOverlayRef.current, video, landmarks, false, expression);
+          drawDots(mediaOverlayRef.current, video, landmarks, mMirror, expression);
+          drewFace = Boolean(expression);
           const found = Boolean(expression);
           if (found !== localFaceLocked) {
             localFaceLocked = found;
@@ -1086,6 +1306,39 @@ export function MocapStudio({
               neutralRef.current,
               sensitivityRef.current
             );
+          }
+        }
+
+        // Run multi-dancer Pose Landmarker locking onto the main dancer in the front
+        const poseTracker = poseTrackerRef.current;
+        if (poseTracker) {
+          const bPose = poseTracker.detectVideoFrame(
+            video,
+            now,
+            rigRestSnapshotRef.current,
+            mMirror
+          );
+          latestBodyPoseRef.current = bPose;
+          setBodyFraming((prev) => (prev === bPose.framing ? prev : bPose.framing));
+          setVideoPeopleCount((prev) =>
+            prev === (bPose.peopleCount ?? 0) ? prev : (bPose.peopleCount ?? 0)
+          );
+          setLiveBodyPose(Object.keys(bPose.bones).length > 0 ? bPose.bones : null);
+          setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
+
+          const ov = mediaOverlayRef.current;
+          if (ov) {
+            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+              ov.width = video.videoWidth;
+              ov.height = video.videoHeight;
+            }
+            const oCtx = ov.getContext('2d');
+            if (oCtx) {
+              if (!drewFace) {
+                oCtx.clearRect(0, 0, ov.width, ov.height);
+              }
+              drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, mMirror);
+            }
           }
         }
 
@@ -1113,6 +1366,12 @@ export function MocapStudio({
         lastRecMs = now;
         recBufferRef.current.push({ ...latestExprRef.current.frame });
         fullLipBufferRef.current.push(toFullLipFrame(latestExprRef.current));
+        recBodyBufferRef.current.push({ ...latestBodyPoseRef.current.bones });
+        recSwayBufferRef.current.push(
+          latestBodyPoseRef.current.framing === 'full' && latestBodyPoseRef.current.pelvisSway
+            ? [...latestBodyPoseRef.current.pelvisSway]
+            : null
+        );
         rawSampleBufferRef.current.push(
           latestRawSampleRef.current ? { ...latestRawSampleRef.current } : null
         );
@@ -1160,7 +1419,8 @@ export function MocapStudio({
   useEffect(() => {
     if (!playingTake || recordedFrames.length === 0) return;
 
-    const audioSrc = mode === 'audio' ? audioInfo?.url : undefined;
+    const audioSrc =
+      mode === 'audio' ? audioInfo?.url : recordedAudioRef?.url ?? undefined;
     if (audioSrc) {
       const el = new Audio(audioSrc);
       el.currentTime = 0;
@@ -1169,6 +1429,10 @@ export function MocapStudio({
     }
 
     const applyPlaybackFrame = (frameIdx: number) => {
+      const bFrame = recordedBodyFrames[frameIdx];
+      setLiveBodyPose(bFrame && Object.keys(bFrame).length > 0 ? bFrame : null);
+      setLivePelvisSway(recordedPelvisSway[frameIdx] ?? null);
+
       const rich = fullLipFrames[frameIdx];
       if (rich) {
         setLiveExpr(fullLipToLiveExpr(rich));
@@ -1194,6 +1458,8 @@ export function MocapStudio({
         setPlayingTake(false);
         setPlaybackIdx(0);
         setLiveExpr(NEUTRAL_EXPRESSION);
+        setLiveBodyPose(null);
+        setLivePelvisSway(null);
         if (audioElRef.current) {
           audioElRef.current.pause();
           audioElRef.current = null;
@@ -1211,7 +1477,7 @@ export function MocapStudio({
         audioElRef.current = null;
       }
     };
-  }, [playingTake, recordedFrames, fullLipFrames, mode, audioInfo]);
+  }, [playingTake, recordedFrames, fullLipFrames, recordedBodyFrames, recordedPelvisSway, recordedAudioRef, mode, audioInfo]);
 
   // Deterministic 1-click Test Face loop so users can verify vsplat bone motion independently of webcam lighting
   useEffect(() => {
@@ -1284,10 +1550,14 @@ export function MocapStudio({
     setIsRecording(false);
     const snapshot = recBufferRef.current.slice();
     const fullSnapshot = fullLipBufferRef.current.slice();
+    const bodySnapshot = recBodyBufferRef.current.slice();
+    const swaySnapshot = recSwayBufferRef.current.slice();
     const rawSnapshot = rawSampleBufferRef.current.slice();
     setRecCount(snapshot.length);
     setRecordedFrames(snapshot);
     setFullLipFrames(fullSnapshot);
+    setRecordedBodyFrames(bodySnapshot);
+    setRecordedPelvisSway(swaySnapshot);
 
     const recSource: 'camera' | 'video' = mode === 'video' ? 'video' : 'camera';
     if (mode === 'video' && mediaVideoRef.current) {
@@ -1305,9 +1575,17 @@ export function MocapStudio({
             ? new Blob(recordedChunksRef.current, { type: mime })
             : null;
         recordedChunksRef.current = [];
+        if (blob) {
+          const clean = takeName.trim().replace(/\s+/g, '_').toLowerCase() || 'mocap_take';
+          const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+          setRecordedAudioRef((prev) => {
+            if (prev?.url) URL.revokeObjectURL(prev.url);
+            return { name: `${clean}.${ext}`, url: URL.createObjectURL(blob) };
+          });
+        }
         void persistNewCompareSession(snapshot, fullSnapshot, rawSnapshot, blob, mime, recSource);
         setStatusMessage(
-          `Recorded ${snapshot.length}f + video — open Compare Lips to inspect open/closed & calibrate.`
+          `Recorded ${snapshot.length}f (${(snapshot.length / KUMSENYE_FPS).toFixed(2)}s) — face + body + audio/video.`
         );
       };
       try {
@@ -1340,8 +1618,16 @@ export function MocapStudio({
     setCompareOpen(false);
     setRecordedFrames([]);
     setFullLipFrames([]);
+    setRecordedBodyFrames([]);
+    setRecordedPelvisSway([]);
+    setRecordedAudioRef((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
     recBufferRef.current = [];
     fullLipBufferRef.current = [];
+    recBodyBufferRef.current = [];
+    recSwayBufferRef.current = [];
     rawSampleBufferRef.current = [];
     recordedChunksRef.current = [];
     setRecCount(0);
@@ -1397,12 +1683,15 @@ export function MocapStudio({
   };
 
   /**
-   * Offline deterministic 24 fps footage analyzer: steps cleanly through the uploaded
-   * video via seeked events so zero frames drop and writes an exact kumsenye-face curve.
+   * Offline deterministic 24 fps choreography extractor: steps through the uploaded
+   * video via seeked events (zero dropped frames), locks onto the MAIN dancer in the front,
+   * and writes a combined kumsenye-performance take (face + body + pelvis sway + original audio).
    */
   const handleAnalyzeVideoOffline = async () => {
     const video = mediaVideoRef.current;
-    if (!video || !videoInfo || !trackerRef.current || !videoTrackerReady) {
+    const hasFace = Boolean(trackerRef.current && videoTrackerReady);
+    const hasPose = Boolean(poseTrackerRef.current);
+    if (!video || !videoInfo || (!hasFace && !hasPose)) {
       if (videoFallbackRigRef.current.length > 0) {
         setRecordedFrames(videoFallbackRigRef.current);
         setStatusMessage(`Loaded ${videoFallbackRigRef.current.length}f audio lip-sync fallback.`);
@@ -1416,22 +1705,30 @@ export function MocapStudio({
       return;
     }
 
+    cancelAnalyzeRef.current = false;
     setTestingFace(false);
     setVideoPlaying(false);
     setPlayingTake(false);
     video.pause();
     setMediaBusy(true);
     setErrorMessage(null);
+    if (hasPose) setCameraMode('body');
 
-    const totalFrames = Math.max(1, Math.min(24 * 60, Math.floor(duration * KUMSENYE_FPS)));
+    const totalFrames = Math.max(1, Math.min(24 * 180, Math.floor(duration * KUMSENYE_FPS)));
     const outFrames: FaceFrame[] = [];
     const outFullFrames: FullLipFrame[] = [];
+    const outBodyFrames: BodyBoneEulerMap[] = [];
+    const outSwayFrames: ([number, number, number] | null)[] = [];
     const outRawSamples: (RawLipSample | null)[] = [];
     let prev = NEUTRAL_EXPRESSION;
+    let bodyTrackedCount = 0;
+    let fullBodyCount = 0;
     const baseTime = performance.now();
+    const mMirror = videoMirrorRef.current;
 
     try {
       for (let i = 0; i < totalFrames; i += 1) {
+        if (cancelAnalyzeRef.current) break;
         const targetSec = Math.min(duration - 0.001, i / KUMSENYE_FPS);
         await new Promise<void>((resolve) => {
           const onSeeked = () => {
@@ -1442,14 +1739,24 @@ export function MocapStudio({
           video.currentTime = targetSec;
         });
 
-        const { landmarks, expression, rawSample } = trackerRef.current.detectVideoFrame(
-          video,
-          baseTime + i * (1000 / KUMSENYE_FPS),
-          true,
-          trainedModelRef.current
-        );
-        drawDots(mediaOverlayRef.current, video, landmarks, false, expression);
-        outRawSamples.push(rawSample ?? null);
+        const tsMs = baseTime + i * (1000 / KUMSENYE_FPS);
+        let expression: LiveExpression | undefined;
+        let landmarks: { x: number; y: number }[] | undefined;
+        let rawSample: RawLipSample | null = null;
+
+        if (hasFace && trackerRef.current) {
+          const fRes = trackerRef.current.detectVideoFrame(
+            video,
+            tsMs,
+            true,
+            trainedModelRef.current
+          );
+          landmarks = fRes.landmarks;
+          expression = fRes.expression;
+          rawSample = fRes.rawSample ?? null;
+          drawDots(mediaOverlayRef.current, video, landmarks, mMirror, expression);
+        }
+        outRawSamples.push(rawSample);
 
         if (expression) {
           prev = smoothExpression(prev, expression, neutralRef.current, sensitivityRef.current);
@@ -1471,14 +1778,56 @@ export function MocapStudio({
           outFullFrames.push(toFullLipFrame(NEUTRAL_EXPRESSION));
         }
 
-        if (i % 6 === 0 || i === totalFrames - 1) {
+        if (hasPose && poseTrackerRef.current) {
+          const bPose = poseTrackerRef.current.detectVideoFrame(
+            video,
+            tsMs,
+            rigRestSnapshotRef.current,
+            mMirror
+          );
+          const hasBones = Object.keys(bPose.bones).length > 0;
+          if (hasBones) bodyTrackedCount += 1;
+          if (bPose.framing === 'full') fullBodyCount += 1;
+          outBodyFrames.push({ ...bPose.bones });
+          outSwayFrames.push(
+            bPose.framing === 'full' && bPose.pelvisSway ? [...bPose.pelvisSway] : null
+          );
+          setBodyFraming(bPose.framing);
+          setVideoPeopleCount(bPose.peopleCount ?? 0);
+          setLiveBodyPose(hasBones ? bPose.bones : null);
+          setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
+
+          const ov = mediaOverlayRef.current;
+          if (ov) {
+            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+              ov.width = video.videoWidth;
+              ov.height = video.videoHeight;
+            }
+            const oCtx = ov.getContext('2d');
+            if (oCtx) {
+              if (!expression) oCtx.clearRect(0, 0, ov.width, ov.height);
+              drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, mMirror);
+            }
+          }
+        } else {
+          outBodyFrames.push({});
+          outSwayFrames.push(null);
+        }
+
+        if (i % 4 === 0 || i === totalFrames - 1) {
           setAnalyzingProgress(`${i + 1}/${totalFrames}f`);
         }
       }
 
       setRecordedFrames(outFrames);
       setFullLipFrames(outFullFrames);
+      setRecordedBodyFrames(outBodyFrames);
+      setRecordedPelvisSway(outSwayFrames);
+      setRecCount(outFrames.length);
       setPlaybackIdx(0);
+      if (videoInfo) {
+        setRecordedAudioRef({ name: videoInfo.name, url: videoInfo.url });
+      }
       if (videoFileRef.current) {
         void persistNewCompareSession(
           outFrames,
@@ -1489,13 +1838,55 @@ export function MocapStudio({
           'video'
         );
       }
-      setStatusMessage(`Analyzed ${outFrames.length}f @ 24 fps — open Compare Lips or Export Rig.`);
+      const modeNote =
+        bodyTrackedCount > 0
+          ? `${fullBodyCount}/${outFrames.length}f full-body`
+          : 'face/audio only';
+      setStatusMessage(
+        cancelAnalyzeRef.current
+          ? `Stopped at ${outFrames.length}f (${modeNote}). Press Play to preview.`
+          : `Copied main dancer: ${outFrames.length}f @ 24 fps (${modeNote}). Press Play or Export Rig.`
+      );
+      if (bodyTrackedCount > 0 && !cancelAnalyzeRef.current) {
+        setPlayingTake(true);
+      }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Footage analysis failed.');
+      setErrorMessage(err instanceof Error ? err.message : 'Choreography extraction failed.');
     } finally {
       setAnalyzingProgress(null);
       setMediaBusy(false);
     }
+  };
+
+  /** Lets the user click directly on any dancer in the uploaded video to lock onto them. */
+  const handleSelectDancerClick = (e: React.MouseEvent<HTMLVideoElement>) => {
+    const poseTracker = poseTrackerRef.current;
+    const video = mediaVideoRef.current;
+    if (!poseTracker || !video || !video.videoWidth || !video.videoHeight) return;
+    const rect = video.getBoundingClientRect();
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
+
+    // Account for object-contain letterboxing inside the preview box
+    const vidAspect = video.videoWidth / video.videoHeight;
+    const boxAspect = rect.width / rect.height;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offX = 0;
+    let offY = 0;
+    if (vidAspect > boxAspect) {
+      drawH = rect.width / vidAspect;
+      offY = (rect.height - drawH) * 0.5;
+    } else {
+      drawW = rect.height * vidAspect;
+      offX = (rect.width - drawW) * 0.5;
+    }
+    const nx = Math.max(0, Math.min(1, (clickX - offX) / drawW));
+    const ny = Math.max(0, Math.min(1, (clickY - offY) / drawH));
+    const rawX = videoMirrorRef.current ? 1 - nx : nx;
+    poseTracker.setTargetPoint(rawX, ny);
+    setCustomDancerLocked(true);
+    setStatusMessage('Dancer target locked — next frame follows the person you clicked.');
   };
 
   const handleUpdateCompareSession = useCallback((next: CompareSession) => {
@@ -1687,6 +2078,31 @@ export function MocapStudio({
 
   const handleExportRigJson = () => {
     if (recordedFrames.length === 0) return;
+    const clean = takeName.trim().replace(/\s+/g, '_').toLowerCase() || 'mocap_take';
+    const hasBody = recordedBodyFrames.some((b) => Object.keys(b).length > 0);
+    if (hasBody) {
+      const audioRef = recordedAudioRef?.name ?? audioInfo?.name ?? videoInfo?.name ?? null;
+      const frames: PerformanceFrame[] = recordedFrames.map((face, i) => ({
+        face,
+        body: recordedBodyFrames[i] ?? {},
+        audio: audioRef,
+      }));
+      const payload: PerformanceRigFile = {
+        app: 'kumsenye-performance',
+        version: 1,
+        fps: 24,
+        frames,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${clean}.kumsenye-performance.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatusMessage(`Exported ${frames.length}f combined face + body performance JSON.`);
+      return;
+    }
     const entry = buildRigEntry();
     const blob = new Blob([JSON.stringify(entry.data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1695,6 +2111,37 @@ export function MocapStudio({
     a.download = `${entry.label}.kumsenye-face.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleImportPerformanceRig = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = validatePerformanceOrFaceRig(parsed);
+      if (!res.ok || !res.faceRig) {
+        setErrorMessage(`Invalid rig file: ${res.errors[0]}`);
+        return;
+      }
+      stopAllPlayback();
+      setTestingFace(false);
+      setRecordedFrames(res.faceRig.frames);
+      setFullLipFrames([]);
+      setRecordedBodyFrames(
+        res.performanceRig ? res.performanceRig.frames.map((f) => f.body) : []
+      );
+      setTakeName(file.name.replace(/\.kumsenye-(performance|face)\.json$|\.json$/i, '') || 'imported_take');
+      setRecCount(res.faceRig.frames.length);
+      setErrorMessage(null);
+      setStatusMessage(
+        res.performanceRig
+          ? `Loaded ${res.faceRig.frames.length}f combined performance (face + body). Press Play to replay on ${activeHead?.name ?? 'cast'}.`
+          : `Loaded ${res.faceRig.frames.length}f legacy face-only rig.`
+      );
+    } catch {
+      setErrorMessage('Could not parse rig JSON file.');
+    }
   };
 
   const handleExportFullLipJson = () => {
@@ -1803,9 +2250,23 @@ export function MocapStudio({
             mouthFunnel={liveExpr.mouthFunnel}
             mouthPress={liveExpr.mouthPress}
             mouthRoll={liveExpr.mouthRoll}
+            mouthRollUpper={liveExpr.mouthRollUpper}
+            mouthRollLower={liveExpr.mouthRollLower}
+            mouthShrugUpper={liveExpr.mouthShrugUpper}
+            mouthShrugLower={liveExpr.mouthShrugLower}
+            mouthUpperUp={liveExpr.mouthUpperUp}
+            mouthLowerDown={liveExpr.mouthLowerDown}
+            mouthStretchLeft={liveExpr.mouthStretchLeft}
+            mouthStretchRight={liveExpr.mouthStretchRight}
+            tongueOut={liveExpr.tongueOut}
+            cheekPuff={liveExpr.cheekPuff}
+            jawForward={liveExpr.jawForward}
             muscleMap={muscleMap}
+            bodyPose={liveBodyPose}
+            pelvisSway={livePelvisSway}
             showBoneMesh={showBoneMesh}
             showLipMesh={showLipMesh}
+            showOralRig={showOralRig}
             lipOffsetY={lipOffsetY}
             lipOffsetZ={lipOffsetZ}
             gain={DRIVER_GAIN}
@@ -1817,6 +2278,9 @@ export function MocapStudio({
             onPickVSplat={() => fileVSplatInputRef.current?.click()}
             onPickIdle={() => fileIdleInputRef.current?.click()}
             onReport={setStageReport}
+            onRigRestReady={(snap) => {
+              rigRestSnapshotRef.current = snap;
+            }}
           />
         )}
       </div>
@@ -2008,12 +2472,30 @@ export function MocapStudio({
           <button
             type="button"
             onClick={() => setShowLipMesh((v) => !v)}
-            className={`inline-flex items-center gap-1 cursor-pointer ${
+            className={`inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
               showLipMesh ? 'text-[#E09F3E]' : 'hover:text-[#E09F3E]'
             }`}
           >
             <ScanFace className="h-3 w-3" />
             {showLipMesh ? 'Hide Lips' : 'Lip Mesh'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowOralRig((v) => {
+                const next = !v;
+                try {
+                  window.localStorage.setItem('kumsenye_show_oral_rig', String(next));
+                } catch {}
+                return next;
+              });
+            }}
+            className={`inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              showOralRig ? 'text-[#6E9B7B]' : 'hover:text-[#6E9B7B]'
+            }`}
+          >
+            <Crosshair className="h-3 w-3" />
+            {showOralRig ? 'Hide Oral' : 'Teeth / Tongue'}
           </button>
           <button
             type="button"
@@ -2147,6 +2629,42 @@ export function MocapStudio({
                     </span>
                   </div>
 
+                  {/* Waist-up honesty readout & framing indicator */}
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular border-b border-white/8 pb-2">
+                    <span
+                      className={
+                        bodyFraming === 'full'
+                          ? 'text-[#6EC382]'
+                          : bodyFraming === 'waist-up'
+                            ? 'text-[#E09F3E]'
+                            : poseStatus === 'error'
+                              ? 'text-[#f0a09d]'
+                              : 'text-[#707784]'
+                      }
+                    >
+                      {poseStatus === 'loading'
+                        ? 'Body: loading pose...'
+                        : poseStatus === 'error'
+                          ? 'Body: unavailable (face only)'
+                          : bodyFraming === 'full'
+                            ? 'Body: full'
+                            : bodyFraming === 'waist-up'
+                              ? 'Body: waist-up — legs on idle'
+                              : 'Body: step back for body'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => poseTrackerRef.current?.resetSmoothing()}
+                      className="text-[10px] text-[#707784] hover:text-[#eceef0] cursor-pointer shrink-0"
+                      title="Re-center pelvis stage anchor"
+                    >
+                      Anchor
+                    </button>
+                  </div>
+                  {poseError && (
+                    <p className="text-[10px] text-[#f0a09d] leading-snug">{poseError}</p>
+                  )}
+
                   {/* Clean tabbed camera controls so the stage stays wide open */}
                   <div className="grid grid-cols-4 rounded-md border border-white/10 bg-white/[0.03] p-0.5 text-[11px]">
                     {(
@@ -2181,12 +2699,57 @@ export function MocapStudio({
                   {cameraTab === 'track' && (
                     <div className="space-y-2.5 pt-0.5">
                       {faceLocked && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[10px] font-mono-tabular">
-                            <span className="text-[#707784]">Expression</span>
-                            <span className={`${mouthShapeColor(liveExpr.mouthShape || 'Closed · Neutral')} font-medium`}>
-                              {liveExpr.mouthShape || 'Closed · Neutral'}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[10px] font-mono-tabular gap-2">
+                            <span className="text-[#707784] shrink-0">
+                              {liveExpr.isRestingFace ? 'REST' : 'Posture'}
                             </span>
+                            <span className={`${mouthShapeColor(liveExpr.mouthShape || 'Rest · Neutral')} font-medium truncate`}>
+                              {liveExpr.mouthShape || 'Rest · Neutral'}
+                            </span>
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[9.5px] font-mono-tabular text-[#707784]">
+                              <span>Rest Face Match</span>
+                              <span className={liveExpr.restConfidence >= 0.85 ? 'text-[#6E9B7B]' : 'text-[#E09F3E]'}>
+                                {Math.round(liveExpr.restConfidence * 100)}%
+                              </span>
+                            </div>
+                            <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full transition-all duration-150"
+                                style={{
+                                  width: `${Math.round(liveExpr.restConfidence * 100)}%`,
+                                  backgroundColor: liveExpr.restConfidence >= 0.85 ? '#6E9B7B' : '#E09F3E',
+                                }}
+                              />
+                            </div>
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  trackerRef.current?.calibrateNeutral();
+                                  setNeutralExpr(NEUTRAL_EXPRESSION);
+                                  setStatusMessage('Rest face locked as personal neutral.');
+                                }}
+                                className="flex-1 rounded border border-white/12 bg-white/[0.04] px-2 py-1 text-[10px] font-medium text-[#d4d8df] hover:border-[#6E9B7B]/70 hover:text-[#6E9B7B] whitespace-nowrap cursor-pointer"
+                              >
+                                Capture Rest Face
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  trackerRef.current?.resetBaseline();
+                                  setNeutralExpr(NEUTRAL_EXPRESSION);
+                                  setLipsCalibrated(false);
+                                  setEyesCalibrated(false);
+                                  setStatusMessage('Rest face reset — re-learning automatically.');
+                                }}
+                                className="rounded border border-white/12 bg-white/[0.04] px-2 py-1 text-[10px] font-medium text-[#a1a7b3] hover:text-[#eceef0] whitespace-nowrap cursor-pointer"
+                              >
+                                Reset Rest
+                              </button>
+                            </div>
                           </div>
                           <div className="grid grid-cols-3 gap-x-2 gap-y-1 text-[10px] font-mono-tabular text-[#a1a7b3]">
                             <span className={liveExpr.jawLockedOpen ? 'text-[#E09F3E]' : 'text-[#a1a7b3]'}>
@@ -2196,8 +2759,8 @@ export function MocapStudio({
                             <span>Gap {Math.round(liveExpr.lipInnerGap * 100)}%</span>
                             <span>Br {Math.round(liveExpr.frame.browRaise * 100)}%</span>
                             <span>Bl {Math.round(liveExpr.frame.blink * 100)}%</span>
-                            <span className={liveExpr.weirdFace > 0.5 ? 'text-[#E07A9B]' : 'text-[#707784]'}>
-                              Wrd {Math.round(liveExpr.weirdFace * 100)}%
+                            <span className={liveExpr.tongueOut > 0.25 ? 'text-[#E07A9B]' : 'text-[#707784]'}>
+                              Tng {Math.round(liveExpr.tongueOut * 100)}%
                             </span>
                           </div>
                         </div>
@@ -2352,13 +2915,16 @@ export function MocapStudio({
                         <div className="grid grid-cols-3 gap-x-2 gap-y-0.5 text-[10px] font-mono-tabular text-[#a1a7b3]">
                           <span>Fun {Math.round(liveExpr.mouthFunnel * 100)}%</span>
                           <span>Prs {Math.round(liveExpr.mouthPress * 100)}%</span>
-                          <span>Rll {Math.round(liveExpr.mouthRoll * 100)}%</span>
-                          <span>Puck {Math.round(liveExpr.pucker * 100)}%</span>
-                          <span>Pout {Math.round(liveExpr.lipProtrusion * 100)}%</span>
-                          <span>Tw {liveExpr.lipTwist >= 0 ? `+${Math.round(liveExpr.lipTwist * 100)}` : Math.round(liveExpr.lipTwist * 100)}</span>
-                          <span>Bow {liveExpr.upperBow >= 0 ? `+${Math.round(liveExpr.upperBow * 100)}` : Math.round(liveExpr.upperBow * 100)}</span>
-                          <span>L {Math.round(liveExpr.lipLiftLeft * 100)}</span>
-                          <span>R {Math.round(liveExpr.lipLiftRight * 100)}</span>
+                          <span>RllU {Math.round(liveExpr.mouthRollUpper * 100)}%</span>
+                          <span>RllL {Math.round(liveExpr.mouthRollLower * 100)}%</span>
+                          <span>ShrL {Math.round(liveExpr.mouthShrugLower * 100)}%</span>
+                          <span>UpLip {Math.round(liveExpr.mouthUpperUp * 100)}%</span>
+                          <span>DnLip {Math.round(liveExpr.mouthLowerDown * 100)}%</span>
+                          <span>StrL {Math.round(liveExpr.mouthStretchLeft * 100)}%</span>
+                          <span>StrR {Math.round(liveExpr.mouthStretchRight * 100)}%</span>
+                          <span className={liveExpr.tongueOut > 0.2 ? 'text-[#E07A9B]' : ''}>Tng {Math.round(liveExpr.tongueOut * 100)}%</span>
+                          <span>Puff {Math.round(liveExpr.cheekPuff * 100)}%</span>
+                          <span>JawF {Math.round(liveExpr.jawForward * 100)}%</span>
                         </div>
                       </div>
 
@@ -2557,6 +3123,100 @@ export function MocapStudio({
                               Reset
                             </button>
                           </div>
+                        </div>
+
+                        {/* Single-Pupil Eye Mode Switcher */}
+                        <div className="space-y-1.5 pt-0.5 pb-1 border-b border-white/6">
+                          <div className="flex items-center justify-between text-[9.5px] text-[#707784]">
+                            <span>Eye Mode</span>
+                            <span className="text-[#a1a7b3]">
+                              {muscleMap.eyeMode === 'original'
+                                ? 'Original Pupil'
+                                : muscleMap.eyeMode === '3d-eye'
+                                  ? 'Single 3D Eye'
+                                  : 'Locked Gaze'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 rounded border border-white/10 bg-white/[0.03] p-0.5 text-[9.5px]">
+                            {(
+                              [
+                                { id: 'original', label: 'Original' },
+                                { id: '3d-eye', label: '3D Eye' },
+                                { id: 'locked', label: 'Locked' },
+                              ] as const
+                            ).map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => updateMuscleMap({ eyeMode: m.id })}
+                                className={`rounded px-1.5 py-0.5 font-medium whitespace-nowrap cursor-pointer ${
+                                  muscleMap.eyeMode === m.id
+                                    ? 'bg-[#5EB8E0]/20 text-[#5EB8E0]'
+                                    : 'text-[#707784] hover:text-[#eceef0]'
+                                }`}
+                              >
+                                {m.label}
+                              </button>
+                            ))}
+                          </div>
+                          {muscleMap.eyeMode === '3d-eye' && (
+                            <div className="space-y-1 pt-0.5 text-[9.5px] text-[#707784]">
+                              <div className="flex items-center gap-2">
+                                <span className="w-12 shrink-0">Scale</span>
+                                <input
+                                  type="range"
+                                  min={0.6}
+                                  max={1.6}
+                                  step={0.05}
+                                  value={muscleMap.eyeDomeScale ?? 1}
+                                  onChange={(e) => updateMuscleMap({ eyeDomeScale: Number(e.target.value) })}
+                                  className="studio-slider flex-1"
+                                />
+                                <span className="font-mono-tabular text-[#a1a7b3] w-8 text-right">
+                                  {(muscleMap.eyeDomeScale ?? 1).toFixed(2)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="w-12 shrink-0">Offset Y</span>
+                                <input
+                                  type="range"
+                                  min={-6}
+                                  max={6}
+                                  step={0.2}
+                                  value={muscleMap.eyeOffsetY ?? 0}
+                                  onChange={(e) => updateMuscleMap({ eyeOffsetY: Number(e.target.value) })}
+                                  className="studio-slider flex-1"
+                                />
+                                <span className="font-mono-tabular text-[#a1a7b3] w-8 text-right">
+                                  {(muscleMap.eyeOffsetY ?? 0).toFixed(1)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="w-12 shrink-0">Offset Z</span>
+                                <input
+                                  type="range"
+                                  min={-4}
+                                  max={8}
+                                  step={0.2}
+                                  value={muscleMap.eyeOffsetZ ?? 0.4}
+                                  onChange={(e) => updateMuscleMap({ eyeOffsetZ: Number(e.target.value) })}
+                                  className="studio-slider flex-1"
+                                />
+                                <span className="font-mono-tabular text-[#a1a7b3] w-8 text-right">
+                                  {(muscleMap.eyeOffsetZ ?? 0.4).toFixed(1)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between pt-0.5">
+                                <span>Lid Tone</span>
+                                <input
+                                  type="color"
+                                  value={muscleMap.eyeSkinHex || '#8d644d'}
+                                  onChange={(e) => updateMuscleMap({ eyeSkinHex: e.target.value })}
+                                  className="h-4 w-8 rounded border border-white/15 bg-transparent cursor-pointer"
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
 
                         <div className="grid grid-cols-2 gap-1.5 text-[9.5px] font-mono-tabular">
@@ -2760,11 +3420,15 @@ export function MocapStudio({
                       ref={mediaVideoRef}
                       src={videoInfo.url}
                       playsInline
+                      onClick={handleSelectDancerClick}
                       onEnded={() => {
                         setVideoPlaying(false);
                         if (isRecordingRef.current) finishRecording();
                       }}
-                      className="h-full w-full object-contain bg-black"
+                      title="Click any dancer to lock tracking onto them"
+                      className={`h-full w-full object-contain bg-black cursor-crosshair ${
+                        videoMirror ? '-scale-x-100' : ''
+                      }`}
                     />
                     <canvas
                       ref={mediaOverlayRef}
@@ -2785,6 +3449,46 @@ export function MocapStudio({
               </div>
               {videoInfo && (
                 <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular border-b border-white/8 pb-1.5">
+                    <span
+                      className={
+                        bodyFraming === 'full'
+                          ? 'text-[#6EC382]'
+                          : bodyFraming === 'waist-up'
+                            ? 'text-[#E09F3E]'
+                            : poseStatus === 'error'
+                              ? 'text-[#f0a09d]'
+                              : 'text-[#707784]'
+                      }
+                    >
+                      {poseStatus === 'loading'
+                        ? 'Body: loading pose...'
+                        : poseStatus === 'error'
+                          ? 'Body: unavailable'
+                          : bodyFraming === 'full'
+                            ? `Body: full${videoPeopleCount > 1 ? ` · front of ${videoPeopleCount}` : ''}`
+                            : bodyFraming === 'waist-up'
+                              ? 'Body: waist-up — legs on idle'
+                              : videoPeopleCount > 0
+                                ? `Detected ${videoPeopleCount}`
+                                : 'Click dancer or auto-front'}
+                    </span>
+                    {customDancerLocked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          poseTrackerRef.current?.resetTargetLock();
+                          setCustomDancerLocked(false);
+                        }}
+                        className="text-[10px] text-[#e09f3e] hover:underline cursor-pointer shrink-0"
+                      >
+                        Auto Front
+                      </button>
+                    )}
+                  </div>
+                  {poseError && (
+                    <p className="text-[10px] text-[#f0a09d] leading-snug">{poseError}</p>
+                  )}
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <button
                       type="button"
@@ -2795,24 +3499,52 @@ export function MocapStudio({
                       {videoPlaying ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                       {videoPlaying ? 'Pause' : 'Play Video'}
                     </button>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setVideoMirror((m) => !m)}
+                        className={`text-[11px] cursor-pointer ${
+                          videoMirror ? 'text-[#e09f3e]' : 'text-[#707784] hover:text-[#eceef0]'
+                        }`}
+                        title="Flip left/right to mirror-copy instead of matching dancer's true left/right"
+                      >
+                        {videoMirror ? 'Mirror On' : 'Mirror'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileVideoInputRef.current?.click()}
+                        disabled={mediaBusy}
+                        className="text-[#707784] hover:text-[#eceef0] cursor-pointer disabled:opacity-40"
+                      >
+                        Replace
+                      </button>
+                    </div>
+                  </div>
+                  {analyzingProgress ? (
                     <button
                       type="button"
-                      onClick={() => fileVideoInputRef.current?.click()}
-                      disabled={mediaBusy}
-                      className="text-[#707784] hover:text-[#eceef0] cursor-pointer disabled:opacity-40"
+                      onClick={() => {
+                        cancelAnalyzeRef.current = true;
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#d9534f]/60 bg-[#d9534f]/20 px-3 py-1.5 text-xs font-medium text-[#f0a09d] hover:bg-[#d9534f]/30 cursor-pointer"
                     >
-                      Replace
+                      <Square className="h-3 w-3" />
+                      Stop Copying ({analyzingProgress})
                     </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAnalyzeVideoOffline}
-                    disabled={mediaBusy}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#e09f3e]/40 bg-[#e09f3e]/10 px-3 py-1.5 text-xs font-medium text-[#e09f3e] hover:bg-[#e09f3e]/20 cursor-pointer disabled:opacity-50"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    {analyzingProgress ? `Analyzing ${analyzingProgress}` : 'Analyze 24 fps Footage'}
-                  </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeVideoOffline}
+                      disabled={mediaBusy}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-[#e09f3e] px-3 py-1.5 text-xs font-semibold text-[#111214] hover:bg-[#eab056] cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Copy Main Dancer (24 fps)
+                    </button>
+                  )}
+                  <p className="text-[10px] text-[#707784] leading-snug">
+                    Tracks up to 4 people and locks onto the largest dancer in front. Click any dancer in the frame to retarget.
+                  </p>
                 </div>
               )}
             </div>
@@ -3001,6 +3733,9 @@ export function MocapStudio({
                 height={56}
                 onSeekLocalFrame={(f) => {
                   setPlaybackIdx(f);
+                  const bFrame = recordedBodyFrames[f];
+                  setLiveBodyPose(bFrame && Object.keys(bFrame).length > 0 ? bFrame : null);
+                  setLivePelvisSway(null);
                   const rich = fullLipFrames[f];
                   if (rich) {
                     setLiveExpr(fullLipToLiveExpr(rich));
@@ -3038,7 +3773,13 @@ export function MocapStudio({
               type="button"
               onClick={() => {
                 setTestingFace(false);
-                setPlayingTake((p) => !p);
+                setPlayingTake((p) => {
+                  if (p && camState !== 'active') {
+                    setLiveBodyPose(null);
+                    setLivePelvisSway(null);
+                  }
+                  return !p;
+                });
               }}
               disabled={recordedFrames.length === 0 || isRecording}
               className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] disabled:opacity-35 cursor-pointer whitespace-nowrap"
@@ -3055,11 +3796,32 @@ export function MocapStudio({
                 onClick={handleExportRigJson}
                 disabled={recordedFrames.length === 0 || isRecording}
                 className="inline-flex items-center gap-1 text-[#a1a7b3] hover:text-[#eceef0] disabled:opacity-35 cursor-pointer"
-                title="Export frozen v1 4-channel JSON"
+                title={
+                  recordedBodyFrames.some((b) => Object.keys(b).length > 0)
+                    ? 'Export combined kumsenye-performance v1 JSON (face + body + audio ref)'
+                    : 'Export frozen kumsenye-face v1 JSON'
+                }
               >
                 <Download className="h-3.5 w-3.5" />
                 Export Rig
               </button>
+              <button
+                type="button"
+                onClick={() => fileRigImportRef.current?.click()}
+                disabled={isRecording}
+                className="inline-flex items-center gap-1 text-[#a1a7b3] hover:text-[#eceef0] disabled:opacity-35 cursor-pointer"
+                title="Import kumsenye-performance or legacy kumsenye-face JSON"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Load Rig
+              </button>
+              <input
+                ref={fileRigImportRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportPerformanceRig}
+                className="hidden"
+              />
               {fullLipFrames.length > 0 && (
                 <button
                   type="button"

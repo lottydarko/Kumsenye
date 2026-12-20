@@ -70,7 +70,21 @@ export interface LiveExpression {
   // Precise mouth-shape articulation channels
   mouthFunnel: number; // 0..1 round "O" / "AW" lip funnel
   mouthPress: number; // 0..1 pressed "M" / "B" / "P" lip compression
-  mouthRoll: number; // 0..1 inward "F" / "V" lip roll
+  mouthRoll: number; // 0..1 combined inward "F" / "V" lip roll
+  mouthRollUpper: number; // 0..1 upper lip roll-in
+  mouthRollLower: number; // 0..1 lower lip roll-in / F-V tuck
+  mouthShrugUpper: number; // 0..1 upper lip shrug / pout
+  mouthShrugLower: number; // 0..1 lower lip shrug / chin push
+  mouthUpperUp: number; // 0..1 upper lip raise (teeth show / snarl)
+  mouthLowerDown: number; // 0..1 lower lip depress (bottom teeth show)
+  mouthStretchLeft: number; // 0..1 viewer-left horizontal corner stretch
+  mouthStretchRight: number; // 0..1 viewer-right horizontal corner stretch
+  tongueOut: number; // 0..1 tongue protrusion
+  cheekPuff: number; // 0..1 inflated cheeks
+  jawForward: number; // 0..1 protruded mandible (underbite/thrust)
+  // Rest-face recognition state
+  isRestingFace: boolean; // true when user is relaxed at their learned rest baseline
+  restConfidence: number; // 0..1 confidence in learned personal resting face
   mouthShape: string; // concise live viseme / mouth shape classification
 }
 
@@ -103,7 +117,20 @@ export const NEUTRAL_EXPRESSION: LiveExpression = {
   mouthFunnel: 0,
   mouthPress: 0,
   mouthRoll: 0,
-  mouthShape: 'Neutral',
+  mouthRollUpper: 0,
+  mouthRollLower: 0,
+  mouthShrugUpper: 0,
+  mouthShrugLower: 0,
+  mouthUpperUp: 0,
+  mouthLowerDown: 0,
+  mouthStretchLeft: 0,
+  mouthStretchRight: 0,
+  tongueOut: 0,
+  cheekPuff: 0,
+  jawForward: 0,
+  isRestingFace: true,
+  restConfidence: 0,
+  mouthShape: 'Rest · Neutral',
 };
 
 /** Self-calibrating geometric baseline learned from the actor's resting face */
@@ -251,6 +278,7 @@ export interface MediaPipeFaceTracker {
   calibrateClosedLips: () => boolean;
   calibrateOpenLips: () => boolean;
   calibrateEyesCenter: () => boolean;
+  resetBaseline: () => void;
   reloadBaseline: () => void;
   isLipsCalibrated: () => boolean;
   isEyesCalibrated: () => boolean;
@@ -1158,7 +1186,7 @@ export function extractExpressionFromResult(
     1
   );
 
-  // Precise mouth-shape articulation channels (funnel O, press M/B/P, inward roll F/V)
+  // Precise ARKit lip posture, tongue, cheek & jaw channels
   const mouthFunnel = blendCurve(score('mouthFunnel'), 0.04, 0.78, 1.5);
   const mouthPress = blendCurve(
     (score('mouthPressLeft') + score('mouthPressRight')) * 0.5,
@@ -1166,54 +1194,124 @@ export function extractExpressionFromResult(
     0.78,
     1.55
   );
-  const mouthRoll = blendCurve(
-    Math.max(score('mouthRollLower'), score('mouthRollUpper') * 0.9),
-    0.04,
-    0.8,
-    1.6
-  );
+  const mouthRollUpper = blendCurve(score('mouthRollUpper'), 0.04, 0.78, 1.65);
+  const mouthRollLower = blendCurve(score('mouthRollLower'), 0.04, 0.78, 1.65);
+  const mouthRoll = Math.max(mouthRollLower, mouthRollUpper * 0.92);
+  const mouthShrugUpper = blendCurve(score('mouthShrugUpper'), 0.04, 0.78, 1.55);
+  const mouthShrugLower = blendCurve(score('mouthShrugLower'), 0.04, 0.78, 1.55);
+  const upperUpL = blendCurve(score('mouthUpperUpLeft'), 0.04, 0.78, 1.6);
+  const upperUpR = blendCurve(score('mouthUpperUpRight'), 0.04, 0.78, 1.6);
+  const mouthUpperUp = clamp01((upperUpL + upperUpR) * 0.5);
+  const lowerDnL = blendCurve(score('mouthLowerDownLeft'), 0.04, 0.78, 1.6);
+  const lowerDnR = blendCurve(score('mouthLowerDownRight'), 0.04, 0.78, 1.6);
+  const mouthLowerDown = clamp01((lowerDnL + lowerDnR) * 0.5);
+  const rawStrL = blendCurve(score('mouthStretchLeft'), 0.035, 0.76, 1.55);
+  const rawStrR = blendCurve(score('mouthStretchRight'), 0.035, 0.76, 1.55);
+  const mouthStretchLeft = mirrorEyes ? rawStrR : rawStrL;
+  const mouthStretchRight = mirrorEyes ? rawStrL : rawStrR;
+  const tongueOut = blendCurve(score('tongueOut'), 0.05, 0.8, 1.65);
+  const cheekPuff = blendCurve(score('cheekPuff'), 0.05, 0.8, 1.55);
+  const jawForward = blendCurve(score('jawForward'), 0.05, 0.82, 1.55);
+  const sneerL = blendCurve(score('noseSneerLeft'), 0.04, 0.8, 1.55);
+  const sneerR = blendCurve(score('noseSneerRight'), 0.04, 0.8, 1.55);
+  const sneerViewL = mirrorEyes ? sneerR : sneerL;
+  const sneerViewR = mirrorEyes ? sneerL : sneerR;
 
-  // Classify distinct CLOSED-mouth vs. OPEN-mouth expressions accurately
+  // Compute rest-face recognition directly against the user's learned baseline
+  const maxLipActivity = Math.max(
+    jawOpen,
+    smile,
+    pucker,
+    mouthFunnel,
+    mouthPress,
+    mouthRoll,
+    mouthShrugUpper,
+    mouthShrugLower,
+    mouthUpperUp,
+    mouthLowerDown,
+    mouthStretchLeft,
+    mouthStretchRight,
+    tongueOut,
+    cheekPuff,
+    jawForward,
+    Math.abs(lipTwist),
+    Math.abs(jawShift),
+    Math.abs(lipLiftLeft) * 0.8,
+    Math.abs(lipLiftRight) * 0.8
+  );
+  const maxUpperActivity = Math.max(browRaise, browDown, eyeWide, noseSneer);
+  const isRestingFace = maxLipActivity < 0.14 && maxUpperActivity < 0.18;
+
+  // Classify 25+ distinct CLOSED-mouth, OPEN-mouth, and REST postures accurately
   const smirkDiff = lipLiftLeft - lipLiftRight;
+  const snarlDiff = (sneerViewL + (mirrorEyes ? upperUpR : upperUpL)) - (sneerViewR + (mirrorEyes ? upperUpL : upperUpR));
   const isOpen = jawOpen >= 0.14 || (nextJawOpenState && jawOpen >= 0.08);
-  let mouthShape = isOpen ? 'Open · Parted' : 'Closed · Neutral';
+  let mouthShape = isOpen ? 'Open · Parted' : isRestingFace ? 'Rest · Neutral' : 'Closed · Neutral';
   if (isOpen) {
-    if (Math.abs(lipTwist) > 0.32) {
+    if (tongueOut > 0.28) {
+      mouthShape = 'Open · Tongue Out';
+    } else if (Math.abs(lipTwist) > 0.30) {
       mouthShape = 'Open · Twist';
     } else if (smile > 0.36 && cheekSquint > 0.28 && jawOpen > 0.32) {
       mouthShape = 'Open · Laugh';
+    } else if (jawOpen > 0.58 && (browRaise > 0.28 || eyeWide > 0.26)) {
+      mouthShape = 'Open · Gasp / Shock';
+    } else if (noseSneer > 0.32 && mouthUpperUp > 0.28) {
+      mouthShape = 'Open · Snarl';
+    } else if (smile > 0.36 && (mouthUpperUp > 0.26 || mouthLowerDown > 0.24) && marLive < 0.45) {
+      mouthShape = 'Open · Toothy Grin';
     } else if (smile > 0.28 && marLive < 0.44) {
       mouthShape = 'Open · Smile';
-    } else if (mouthFunnel > 0.30 || (pucker > 0.30 && jawOpen > 0.20)) {
+    } else if (mouthFunnel > 0.36 && jawOpen > 0.28) {
+      mouthShape = 'Open · Funnel AW';
+    } else if (mouthFunnel > 0.26 || (pucker > 0.30 && jawOpen > 0.18)) {
       mouthShape = 'Open · Round O';
-    } else if (jawOpen > 0.62 && (browRaise > 0.30 || eyeWide > 0.28)) {
-      mouthShape = 'Open · Gasp';
-    } else if (mouthWide > 0.28 && smile < 0.32 && marLive < 0.42) {
+    } else if (mouthWide > 0.30 && smile < 0.34 && marLive < 0.42) {
       mouthShape = 'Open · Wide EE';
-    } else if (jawOpen > 0.46) {
+    } else if (jawForward > 0.34) {
+      mouthShape = 'Open · Jaw Forward';
+    } else if (jawOpen > 0.44) {
       mouthShape = 'Open · AH';
-    } else if (lipProtrusion > 0.32) {
+    } else if (lipProtrusion > 0.32 || mouthShrugUpper > 0.38) {
       mouthShape = 'Open · Pout';
     } else {
       mouthShape = 'Open · Parted';
     }
   } else {
-    if (Math.abs(lipTwist) > 0.32) {
-      mouthShape = 'Closed · Twist';
-    } else if (mouthPress > 0.34) {
-      mouthShape = 'Closed · Press';
-    } else if (mouthRoll > 0.32) {
+    if (tongueOut > 0.28) {
+      mouthShape = 'Closed · Tongue Out';
+    } else if (cheekPuff > 0.28) {
+      mouthShape = 'Closed · Cheek Puff';
+    } else if (mouthRollUpper > 0.32 && mouthRollLower > 0.32) {
+      mouthShape = 'Closed · Double Tuck';
+    } else if (mouthRollUpper > 0.34) {
+      mouthShape = 'Closed · Upper Tuck';
+    } else if (mouthRollLower > 0.30) {
       mouthShape = 'Closed · Tuck FV';
+    } else if (mouthPress > 0.32) {
+      mouthShape = 'Closed · Press MBP';
+    } else if (Math.abs(lipTwist) > 0.30) {
+      mouthShape = 'Closed · Twist';
+    } else if (jawForward > 0.34) {
+      mouthShape = 'Closed · Jaw Forward';
     } else if (pucker > 0.36) {
       mouthShape = 'Closed · Kiss OO';
-    } else if (Math.abs(smirkDiff) > 0.26 && Math.max(lipLiftLeft, lipLiftRight) > 0.22) {
+    } else if (mouthShrugLower > 0.34 || (mouthShrugUpper > 0.34 && lipProtrusion > 0.22)) {
+      mouthShape = 'Closed · Pout / Shrug';
+    } else if (Math.abs(snarlDiff) > 0.45 && noseSneer > 0.26) {
+      mouthShape = snarlDiff > 0 ? 'Closed · Snarl L' : 'Closed · Snarl R';
+    } else if (Math.abs(smirkDiff) > 0.24 && Math.max(lipLiftLeft, lipLiftRight) > 0.20) {
       mouthShape = smirkDiff > 0 ? 'Closed · Smirk L' : 'Closed · Smirk R';
-    } else if (smile > 0.26) {
+    } else if (smile > 0.55 && mouthWide > 0.45) {
+      mouthShape = 'Closed · Wide Grin';
+    } else if (smile > 0.24) {
       mouthShape = 'Closed · Smile';
-    } else if (lipProtrusion > 0.32) {
+    } else if (lipProtrusion > 0.30) {
       mouthShape = 'Closed · Pout';
-    } else if (lipLiftLeft < -0.22 && lipLiftRight < -0.22) {
+    } else if (lipLiftLeft < -0.20 && lipLiftRight < -0.20) {
       mouthShape = 'Closed · Frown';
+    } else if (isRestingFace) {
+      mouthShape = 'Rest · Neutral';
     } else {
       mouthShape = 'Closed · Neutral';
     }
@@ -1254,6 +1352,19 @@ export function extractExpressionFromResult(
       mouthFunnel: round2(mouthFunnel),
       mouthPress: round2(mouthPress),
       mouthRoll: round2(mouthRoll),
+      mouthRollUpper: round2(mouthRollUpper),
+      mouthRollLower: round2(mouthRollLower),
+      mouthShrugUpper: round2(mouthShrugUpper),
+      mouthShrugLower: round2(mouthShrugLower),
+      mouthUpperUp: round2(mouthUpperUp),
+      mouthLowerDown: round2(mouthLowerDown),
+      mouthStretchLeft: round2(mouthStretchLeft),
+      mouthStretchRight: round2(mouthStretchRight),
+      tongueOut: round2(tongueOut),
+      cheekPuff: round2(cheekPuff),
+      jawForward: round2(jawForward),
+      isRestingFace,
+      restConfidence: baseline.calibrated || baseline.lipsCalibrated ? 1 : 0,
       mouthShape,
     },
     features,
@@ -1465,6 +1576,8 @@ export async function createFaceTracker(
   let prevBlinkPeakR = 0;
   let lastRawGazeX = 0;
   let lastRawGazeY = 0;
+  let calmFrameCount = baseline.calibrated || baseline.lipsCalibrated ? 24 : 0;
+  let prevCalmGeo: RawGeometricMetrics | null = null;
 
   // Snappy low-latency One-Euro adaptive filter bank (flat when still, near-instant on motion)
   const filters = {
@@ -1488,6 +1601,17 @@ export async function createFaceTracker(
     mouthFunnel: new OneEuroFilter(1.8, 5.2),
     mouthPress: new OneEuroFilter(1.8, 5.2),
     mouthRoll: new OneEuroFilter(1.8, 5.2),
+    mouthRollUpper: new OneEuroFilter(1.8, 5.2),
+    mouthRollLower: new OneEuroFilter(1.8, 5.2),
+    mouthShrugUpper: new OneEuroFilter(1.7, 5.0),
+    mouthShrugLower: new OneEuroFilter(1.7, 5.0),
+    mouthUpperUp: new OneEuroFilter(1.8, 5.2),
+    mouthLowerDown: new OneEuroFilter(1.8, 5.2),
+    mouthStretchLeft: new OneEuroFilter(1.8, 5.2),
+    mouthStretchRight: new OneEuroFilter(1.8, 5.2),
+    tongueOut: new OneEuroFilter(2.0, 6.0),
+    cheekPuff: new OneEuroFilter(1.5, 4.4),
+    jawForward: new OneEuroFilter(1.6, 4.8),
     pucker: new OneEuroFilter(1.8, 5.2),
     browDown: new OneEuroFilter(1.5, 4.0),
     lipLiftLeft: new OneEuroFilter(1.9, 5.5),
@@ -1660,25 +1784,68 @@ export async function createFaceTracker(
         mouthFunnel: round2(clamp01(filters.mouthFunnel.filter(e.mouthFunnel, tsNow))),
         mouthPress: round2(clamp01(filters.mouthPress.filter(e.mouthPress, tsNow))),
         mouthRoll: round2(clamp01(filters.mouthRoll.filter(e.mouthRoll, tsNow))),
+        mouthRollUpper: round2(clamp01(filters.mouthRollUpper.filter(e.mouthRollUpper, tsNow))),
+        mouthRollLower: round2(clamp01(filters.mouthRollLower.filter(e.mouthRollLower, tsNow))),
+        mouthShrugUpper: round2(clamp01(filters.mouthShrugUpper.filter(e.mouthShrugUpper, tsNow))),
+        mouthShrugLower: round2(clamp01(filters.mouthShrugLower.filter(e.mouthShrugLower, tsNow))),
+        mouthUpperUp: round2(clamp01(filters.mouthUpperUp.filter(e.mouthUpperUp, tsNow))),
+        mouthLowerDown: round2(clamp01(filters.mouthLowerDown.filter(e.mouthLowerDown, tsNow))),
+        mouthStretchLeft: round2(clamp01(filters.mouthStretchLeft.filter(e.mouthStretchLeft, tsNow))),
+        mouthStretchRight: round2(clamp01(filters.mouthStretchRight.filter(e.mouthStretchRight, tsNow))),
+        tongueOut: round2(clamp01(filters.tongueOut.filter(e.tongueOut, tsNow))),
+        cheekPuff: round2(clamp01(filters.cheekPuff.filter(e.cheekPuff, tsNow))),
+        jawForward: round2(clamp01(filters.jawForward.filter(e.jawForward, tsNow))),
+        isRestingFace: e.isRestingFace,
+        restConfidence: round2(
+          baseline.calibrated || baseline.lipsCalibrated
+            ? 1
+            : clamp01(calmFrameCount / 20)
+        ),
         mouthShape: e.mouthShape,
       };
 
       if (extracted.geo) {
         lastGeo = extracted.geo;
-        const rawJawScore = cats.find((c) => c.categoryName === 'jawOpen')?.score ?? 0;
-        const rawSmileScore = Math.max(
-          cats.find((c) => c.categoryName === 'mouthSmileLeft')?.score ?? 0,
-          cats.find((c) => c.categoryName === 'mouthSmileRight')?.score ?? 0
+        const scoreOf = (name: string) => cats.find((c) => c.categoryName === name)?.score ?? 0;
+        const rawJawScore = scoreOf('jawOpen');
+        const rawSmileScore = Math.max(scoreOf('mouthSmileLeft'), scoreOf('mouthSmileRight'));
+        const rawPuckerScore = Math.max(scoreOf('mouthPucker'), scoreOf('mouthFunnel'));
+        const rawPressRollScore = Math.max(
+          scoreOf('mouthPressLeft'),
+          scoreOf('mouthPressRight'),
+          scoreOf('mouthRollLower'),
+          scoreOf('mouthRollUpper')
         );
+        const rawTongueScore = scoreOf('tongueOut');
+        const rawPuffScore = scoreOf('cheekPuff');
+        const motionDelta = prevCalmGeo
+          ? Math.abs(extracted.geo.mouthRatio - prevCalmGeo.mouthRatio) +
+            Math.abs(extracted.geo.lipGapRatio - prevCalmGeo.lipGapRatio) * 1.6 +
+            Math.abs(extracted.geo.cornerLift - prevCalmGeo.cornerLift) * 1.4
+          : 0;
+        prevCalmGeo = extracted.geo;
+
         const isCalmFrame =
           rawJawScore < 0.08 &&
           rawSmileScore < 0.12 &&
-          extracted.geo.lipGapRatio < 0.048 &&
-          extracted.geo.chinDropRatio < 1.22;
+          rawPuckerScore < 0.12 &&
+          rawPressRollScore < 0.14 &&
+          rawTongueScore < 0.1 &&
+          rawPuffScore < 0.1 &&
+          motionDelta < 0.025 &&
+          extracted.geo.lipGapRatio < 0.056 &&
+          extracted.geo.chinDropRatio < 1.24;
 
-        if (!baseline.calibrated && !baseline.lipsCalibrated && warmupFrames < 10 && isCalmFrame) {
-          warmupFrames += 1;
-          const a = warmupFrames === 1 ? 1.0 : 0.25;
+        if (isCalmFrame) {
+          calmFrameCount = Math.min(60, calmFrameCount + 1);
+        }
+
+        // Fast initial warmup (first 10 calm frames) PLUS gentle continuous EMA rest-face drift
+        // adaptation when the user hasn't explicitly locked calibration via Capture Rest Face.
+        if (!baseline.calibrated && isCalmFrame) {
+          const isWarmup = !baseline.lipsCalibrated && warmupFrames < 10;
+          if (isWarmup) warmupFrames += 1;
+          const a = isWarmup ? (warmupFrames === 1 ? 1.0 : 0.24) : 0.025;
           baseline = {
             ...baseline,
             mouthRatio: baseline.mouthRatio + (extracted.geo.mouthRatio - baseline.mouthRatio) * a,
@@ -1691,14 +1858,18 @@ export async function createFaceTracker(
             cheekCornerRatio:
               baseline.cheekCornerRatio +
               (extracted.geo.cheekCornerRatio - baseline.cheekCornerRatio) * a,
-            lipGapRatio: Math.min(
-              0.052,
-              baseline.lipGapRatio + (extracted.geo.lipGapRatio - baseline.lipGapRatio) * a
-            ),
-            lipAreaRatio: Math.min(
-              0.025,
-              baseline.lipAreaRatio + (extracted.geo.lipAreaRatio - baseline.lipAreaRatio) * a
-            ),
+            lipGapRatio: baseline.lipsCalibrated
+              ? baseline.lipGapRatio
+              : Math.min(
+                  0.052,
+                  baseline.lipGapRatio + (extracted.geo.lipGapRatio - baseline.lipGapRatio) * a
+                ),
+            lipAreaRatio: baseline.lipsCalibrated
+              ? baseline.lipAreaRatio
+              : Math.min(
+                  0.025,
+                  baseline.lipAreaRatio + (extracted.geo.lipAreaRatio - baseline.lipAreaRatio) * a
+                ),
             chinDropRatio: Math.min(
               1.22,
               baseline.chinDropRatio + (extracted.geo.chinDropRatio - baseline.chinDropRatio) * a
@@ -1708,7 +1879,9 @@ export async function createFaceTracker(
             browPinchRatio:
               baseline.browPinchRatio +
               (extracted.geo.browPinchRatio - baseline.browPinchRatio) * a,
-            ear: baseline.ear + (extracted.geo.earAvg - baseline.ear) * a,
+            ear: baseline.eyesCalibrated
+              ? baseline.ear
+              : baseline.ear + (extracted.geo.earAvg - baseline.ear) * a,
             calibrated: false,
           };
         }
@@ -1770,7 +1943,20 @@ export async function createFaceTracker(
         ear: Math.max(0.18, lastGeo.earAvg),
         calibrated: true,
       };
+      calmFrameCount = 24;
       saveLipBaseline(baseline);
+    },
+    resetBaseline() {
+      clearSavedLipBaseline();
+      baseline = { ...DEFAULT_BASELINE };
+      warmupFrames = 0;
+      calmFrameCount = 0;
+      prevCalmGeo = null;
+      jawHysteresisOpen = false;
+      openStreak = 0;
+      closeStreak = 0;
+      heldJawValue = 0;
+      Object.values(filters).forEach((f) => f.reset());
     },
     calibrateClosedLips() {
       if (!lastGeo) return false;
