@@ -629,3 +629,68 @@ computes its own from its own runs. Panel refreshes after any
 benchmark, calibration round, audit, or model change. Keep it one
 screen, no scrolling text walls: verdict, two charts, one table,
 audit strip, controls.
+
+================================================================
+ADDENDUM 2 — FACING SOLVER: chest, pelvis, turning (Lotty, Dec 19)
+================================================================
+
+8. FACING SOLVER — chest rotation, pelvis rotation, and turning are
+solved as ONE coupled problem, replacing any per-bone twist read.
+This extends Frame Lab section (b)'s twist-confidence rule and the
+accuracy stack's temporal solver; where they conflict, this section
+governs facing/twist only.
+
+MEASURED GROUND TRUTH (aerobics86 benchmark track, Dec 19 2026 —
+the specimen numbers; the app recomputes its own per clip):
+- Chest yaw and pelvis yaw, read independently, are NOISE: median
+  per-frame step 5.46° / 5.00°, max single-frame step 179° / 178°
+  (the shoulder/hip line flipping end-for-end), 28.0% / 23.6% of
+  frames stepping >10° in 1/24 s — physically impossible rotation.
+- The DIFFERENCE (chest minus pelvis = torso twist) is nearly clean
+  on the same data: range −21°..+29° (inside the anatomical ±50°),
+  median step 2.74°, only 1.3% of frames >15°. The two lines jitter
+  together; the noise is common-mode.
+
+THE SOLVER (in this order, per clip, before conversion):
+(a) FACING FROM THE DIFFERENCE + THE FEET: torso twist = chest yaw
+    minus pelvis yaw, computed per frame (never trust either absolute
+    yaw alone). Whole-body FACING (which way the person is turned) is
+    anchored on the pelvis line SMOOTHED over a 25-frame window AND
+    the feet: toe direction (ankle→toe vectors, landmarks 27–32)
+    votes on facing whenever foot visibility ≥ 0.5; when the pelvis
+    line and the feet disagree by >45°, the frame is flagged
+    "facing: contested" and the feet win (feet can't flip
+    end-for-end the way a 2-point line can).
+(b) UNWRAP + FLIP REPAIR: yaw sequences are unwrapped; any single-
+    frame step >45° is treated as a line-flip artifact, not motion —
+    the segment is re-anchored (±180°) to minimize total travel, and
+    the repair is logged with frame ranges (audit reason code
+    FACING_FLIP_REPAIRED). A clip whose repaired flips exceed 10% of
+    frames carries the fact on its Brain Panel audit strip.
+(c) TURN SEGMENTS: a TURN is a sustained facing change — cumulative
+    smoothed pelvis yaw moving ≥60° within 2 s with twist staying
+    inside anatomical bounds. Turns are first-class segments for the
+    Pose Brain: labeled "turn-left" / "turn-right" with start/end
+    facing, and the sequence builder may only cut INSIDE a turn at
+    its midpoint frame (the fastest rotation point), never blend
+    across a turn boundary.
+(d) HARD CAPS in conversion (extending the ROM table): torso twist
+    clamped to [−50°, +50°]; per-frame facing step clamped to 12°
+    (288°/s — faster than any real turn at 24 fps capture); chest and
+    pelvis yaw are NEVER written to the rig independently — the rig
+    gets pelvis facing + distributed twist (spine shares already in
+    the Bend Rule), so the chest inherits facing through the spine
+    chain. This is the structural fix: two noisy absolutes can no
+    longer fight inside the puppet.
+(e) PANEL: the Brain Panel (section 7) gains a FACING row per entry:
+    twist range, % flip-repaired frames, turns detected with their
+    directions — and the Frame Lab posture panel shows the twist
+    signal as chest-minus-pelvis (it already flags low confidence;
+    it now shows WHY).
+
+BUILDER'S NOTES: landmarks for the line reads are MediaPipe pose
+11/12 (shoulders) and 23/24 (hips), feet 27–32. All thresholds above
+are starting values from the benchmark specimen; per-clip recompute
+is expected. Nothing here relaxes the audit: facing-contested frames
+are questionable frames under section (h) and follow its repair
+ladder.
