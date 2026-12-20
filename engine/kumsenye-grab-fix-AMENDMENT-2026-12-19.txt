@@ -1,0 +1,45 @@
+AMENDMENT — fix the Grab step only. Change nothing else in the app.
+
+Problem (diagnosed live, Dec 19, 2026): every grab fails with "Failed to
+fetch". The app fetches https://archive.org/download/<id>/<file>, which
+302-redirects to the item's mirror host (e.g. dn600203.us.archive.org).
+The main archive.org sends "Access-Control-Allow-Origin: *", but the
+mirror hosts send NO CORS header at all (verified by direct header
+checks) — so the browser blocks every redirected response and the fetch
+dies. License check and crawl are fine; only the download route is
+broken.
+
+Fix — route ALL Archive downloads through this app's own backend server
+(the app already runs one; the debug panel shows "Server started on
+port 3000"):
+
+1. Add a backend endpoint: GET /api/ia/<identifier>/<filename>
+   - The server (NOT the browser) fetches the file from archive.org,
+     following redirects server-side (server-to-server traffic has no
+     CORS), preferring the smallest adequate derivative: the
+     "<identifier>.ia.mp4" file when present, else the smallest .mp4.
+   - Resolve the file list from https://archive.org/metadata/<identifier>
+     (its JSON gives each file's name; the item's server/dir are in the
+     same response if a direct mirror URL is needed).
+   - Stream the response back to the browser with the correct
+     Content-Type (video/mp4) and pass through Content-Length. Support
+     HTTP Range requests so the video element can seek.
+   - One download at a time per client; on an upstream error, return the
+     upstream status as JSON {error: "..."} — never an empty 200.
+
+2. Change the Grab step (manual Grab buttons AND the Seed run) to fetch
+   from /api/ia/<identifier>/<filename> instead of any archive.org URL.
+   No direct browser fetch to archive.org or any *.archive.org host may
+   remain in the grab path.
+
+3. Error honesty: when a grab fails now, the log shows the backend's
+   actual error (upstream status / message), not the generic "Failed to
+   fetch". If the backend itself is unreachable, say exactly that.
+
+4. Keep everything else identical: license check before grab, one item
+   at a time, segment selection, all stations, Seed caps and logging.
+
+Success test: grab "Duck and Cover" (identifier DuckandC1951) — it must
+download through /api/ia and reach the Track station. Then run Seed: the
+previously failed items (Spot News, Boys Beware, Design for Dreaming)
+should seed or fail with a real, specific error — not "Failed to fetch".
