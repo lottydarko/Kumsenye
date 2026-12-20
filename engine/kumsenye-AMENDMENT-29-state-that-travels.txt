@@ -1,0 +1,111 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 29: STATE THAT TRAVELS
+Paste into the SAME Kumsenye Studio project, after Amendment 28.
+Evidence: the Dec 20, 2026 check of the /u/3 app copy — every
+piece of app state verified to live ONLY in browser storage.
+
+THE DEFECT — NAME IT EXACTLY
+The app's memory does not travel with the app. EVERY piece of
+state — trusted seconds, library clips, the quarantine list,
+per-cast containment verdicts, the DarkoNet slot — lives ONLY
+in browser IndexedDB / localStorage (kumsenye_dance_brain_v1,
+kumsenye_cast_containment_v1, kumsenye_darkonet_slot_v1,
+kumsenye_darkonet_auto_v1). Push the app to another account
+and it wakes up a newborn: 0.0s trusted, model null, every
+verdict UNVERIFIED, the library an honest row of zeros.
+Nothing the machine learned is IN the app. It is in one
+browser's storage, and it dies with that browser.
+src/data/ holds only behaviorCategories.ts and seedProject.ts
+— no seeded clips exist on disk. A fresh copy has no past.
+
+THE FIX — ONE BRAIN, IN A FILE
+- ONE BRAIN FILE: the app exports its ENTIRE state as a
+  single JSON file — {app:'kumsenye-brain', version:1} —
+  carrying: the library clips with their trusted seconds and
+  categories; the quarantine list WITH names and reasons;
+  the per-cast containment verdicts in the Amendment 28
+  per-angle schema; the DarkoNet slot (active version,
+  measured scores, training state); and the cast / load
+  state. Export = ONE button, ONE download. No partial
+  exports, no state left behind in a storage key.
+- IMPORT = DROP: dropping a brain file on the app restores
+  the state EXACTLY. Counts after import are identical to
+  counts before export — trusted seconds, clips per
+  category, verdict lines, DarkoNet version and score. The
+  brain file is the app's memory, made portable; the browser
+  storage becomes a cache of it, never the only copy.
+
+RULE 1 — MOVES ARE THE SEED
+- The kumsenye-moves JSON format ({app:'kumsenye-moves',
+  version:1, moves:[...]}) is the OFFICIAL seeding route for
+  a fresh copy. Dropping a moves file loads its moves as
+  LEARNED clips — measured blocks intact, categories as
+  carried in the file, nothing re-hunted, nothing re-scored.
+- A fresh copy + MOVES 01 + MOVES 02 = 203.2 trusted seconds
+  on the shelves without a single new hunt. The moves files
+  are consumed exactly as they are — Amendment 29 reads the
+  format; it does not change it.
+
+RULE 2 — VERDICTS LIVE IN THE FILE
+- Containment verdicts stop being localStorage-only. They
+  are written into the brain file on every export — per cast
+  member, per angle (front / profile / 3/4), per space
+  (pose / render), the Amendment 28 schema — so a verdict can
+  be audited OUTSIDE the browser that produced it. A verdict
+  that exists only in one browser's storage is not evidence.
+
+RULE 3 — NO SILENT RESETS
+- If storage is empty on load, the dashboard says so in
+  plain words — the state word reads "NEW BRAIN — no state
+  loaded" — instead of quietly performing over a row of
+  zeros. An empty brain announces itself.
+- Importing a brain file replaces that state word with the
+  restored totals. The dashboard always says which brain it
+  is running: none, or the one that was loaded, with its
+  trusted seconds.
+
+FOLD-IN — AMENDMENT 15, NAMED AND FINISHED
+Amendment 15's face fit was graded PARTIAL (no explicit label).
+It gets its explicit implementation label here — FACE FIT
+(AM 15) — and the fixed test camera framing (head + neck +
+shoulders, with margin) is verified in this amendment's proof
+stills below. One paragraph; the tongue rest and clamp are
+already built and are not re-opened.
+
+Builder's Notes
+- Frozen, do not touch: Amendments 14–28 in full, the teeth
+  themselves and every Oral Builder setting (Amendment 16
+  tooth freeze — 28 sculpted teeth, Arch Preset Natural,
+  Enamel Natural Ivory, Gums Healthy Coral, Arch Width
+  58.0 mm, Arch Depth 42.0 mm, Smile Curve +1.4 mm, Overbite
+  2.2 mm), GAIN 2.0, the 24-bone rig contract, and the
+  kumsenye-moves file format itself — Amendment 29 consumes
+  the moves format; it does not revise it.
+- Brain file schema: one JSON object, {app:'kumsenye-brain',
+  version:1}, with named sections for library, quarantine,
+  containment, darkonet, and cast state. The containment
+  section uses the Amendment 28 verdict schema unchanged
+  (per member / per angle / per space). Export serializes
+  the live state; import validates app + version before
+  applying anything, and a failed validation changes NOTHING
+  and says why, in plain words, on the dashboard.
+- Import is a restore, not a merge: the dropped brain file's
+  state replaces the current state wholesale, and the
+  dashboard reports the restored totals before any
+  performance resumes. Moves files are additive seeding —
+  they load their moves as learned clips alongside whatever
+  state is present, each move's measured block and category
+  carried verbatim from the file.
+- Proof it works — THE ROUND TRIP, shown side by side:
+  (1) export a brain file from a populated copy; (2) open a
+  wiped / fresh copy — state word reads NEW BRAIN; (3) drop
+  the brain file in; (4) screenshot the before/after counts
+  side by side — trusted seconds, clips per category,
+  containment verdict lines, DarkoNet version + score —
+  IDENTICAL, or the round trip is a FAIL and is reported as
+  one. PLUS: a fresh copy seeded by MOVES 01 + MOVES 02
+  only, the Library rail reading the real totals —
+  locomotion 38s · gestures 92s · exercise 22s · everyday
+  33s · sport 18s — with the FACE FIT (AM 15) test-camera
+  framing (head + neck + shoulders, margin visible) shown
+  in the same proof set. Numbers without the screenshots
+  are NOT PROVEN.
