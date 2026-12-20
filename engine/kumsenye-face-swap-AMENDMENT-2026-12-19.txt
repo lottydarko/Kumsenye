@@ -1,0 +1,43 @@
+AMENDMENT — add "Face Cast" to the Mesh Generator. Change nothing else.
+
+Feature: after a character mesh is generated/imported, the user can put a
+DIFFERENT actor's face on it — the face becomes the performer while the
+body, proportions, and skeleton stay the imported character's.
+
+How it works in the app:
+
+1. In the Mesh Generator, once a character is loaded (generated or
+   imported GLB), show a "Face Cast" panel with two slots:
+   - BODY: the current character (locked once loaded)
+   - FACE: "Use own face" (default) or "Cast a different face…"
+2. Casting a face accepts either:
+   - a photo (front, neutral, plain background — same guidance as the
+     generator), run through the same Hunyuan3D-2.1 route, or
+   - an existing head from the library (the premade heads: ARKit
+     characters, Hunyuan busts, imported heads).
+3. The cast face is fitted onto the body's head: align by the measured
+   landmarks (eye line, nose base, jaw pivot, head width), scale to the
+   body's head, and blend the neck seam (position + a short vertex blend
+   band at the join — no floating heads, no visible gap; if the fit
+   cannot close the seam, the app says so instead of shipping a gap).
+4. The PERFORMANCE rig comes from the FACE, not the body: the cast
+   face's 52 ARKit morphs (or its vsplat-style channel map) are what the
+   Timeline Room drives, exported in the character's channel JSON with a
+   "faceSource" field naming where the face came from. Body animation
+   (skeleton, body clips, mocap body) is unchanged.
+5. Preview: the stage shows the character WITH the cast face, and the
+   existing "Test face" sliders (jawOpen / mouthWide / browRaise /
+   blink) drive the CAST face — the user sees the new actor perform
+   before exporting.
+6. Export stays one GLB + one channel JSON; the GLB metadata records
+   body source and face source separately, so the library always knows
+   which actor's face is on which body.
+
+Rules:
+- Casting is explicit and visible: the UI always labels whose face is on
+  the body. Never silently swap a face.
+- One face per character export. Re-casting replaces, it does not stack.
+- If the face source has no performance morphs (a raw photo-derived bust
+  before rigging), run the generator's morph-derivation step on it
+  first — a cast face that cannot open its jaw is not a cast face, and
+  the app must say so rather than export it dead.
