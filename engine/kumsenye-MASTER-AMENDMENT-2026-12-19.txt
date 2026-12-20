@@ -552,3 +552,80 @@ END OF MASTER AMENDMENT
 If anything in a later section appears to contradict an earlier one,
 build the earlier section as written and flag the contradiction in
 the build summary — do not silently pick one.
+
+================================================================
+ADDENDUM — BRAIN PANEL (Lotty, Dec 19, 2026, after the master file)
+================================================================
+
+7. BRAIN PANEL — a new top-level view in the app, name: "Brain".
+This supersedes nothing; it is ADDED to the app built from sections
+0–6. Lotty's words: a panel showing the brain — the checking, the
+calibration, and whether it is correcting or not.
+
+WHAT IT SHOWS (every number computed live from the app's own stores —
+compareStore, danceBrainStore, TrainingRoundLog / SavedDanceEntry.rounds,
+the audit reports, and the DarkoNet slot from section 5; NOTHING is
+hard-coded, and any metric the app has not measured yet shows
+"not measured yet", never a placeholder number):
+
+(a) THE VERDICT LINE, at the top, in plain words:
+    "CORRECTING" when the latest benchmark/held-out compare shows the
+    active converter (hand-written or DarkoNet) beating the no-op
+    baseline (per-bone mean pose — the "dummy"); "NOT CORRECTING" when
+    it does not; "NO EXAM YET" before the first benchmark run.
+    Under it, the two numbers that decide it: converter error vs
+    baseline error, in the compare's own units, with the clip name.
+
+(b) PER-FRAME ERROR CHART: for the benchmark clip (the 1986 aerobics
+    segment in test-media), a line chart over all frames — converter
+    error vs baseline error, same computation as compareSourceAndRender
+    Tracks. Worst frame is marked and click-to-jumps the Frame Lab
+    compare view to that frame.
+
+(c) PER-BONE TABLE: every labeled bone — converter error, baseline
+    error, and a CORRECTING / NOT YET tag per bone. A bone the baseline
+    beats stays visibly NOT YET (spine_02 is the standing example).
+
+(d) CALIBRATION CHART: overallError across training rounds from the
+    stored round logs, for the selected library entry; gains listed
+    beside it (current value per gain, bounds 0.5–2.0).
+
+(e) AUDIT STRIP: the selected entry's audit — % clean / % repaired /
+    % unrecoverable, the questionable-frame reasons counted, and the
+    elbow-flip log (segment flips with frame ranges). Reference-only
+    entries are badged REFERENCE-ONLY with the trigger that fired
+    (error > 0.12 SW, or >10% unrecoverable).
+
+(f) PROOF CONTROLS (the panel can RUN its evidence, not just show it):
+    - "Run benchmark" — re-runs the benchmark clip through the active
+      converter + audit and refreshes (a)–(e).
+    - "Shuffle control" — trains/scores the same pipeline against
+      label-shuffled pairs for the stated short budget and shows the
+      resulting test error next to the real one. If the shuffled score
+      ever matches the real score, the verdict line must flip to
+      NOT CORRECTING with the reason "shuffle control failed".
+    - DarkoNet slot status: model file name, parameter count if the
+      ONNX metadata carries it, shadow-mode score vs the hand-written
+      converter, and which converter is ACTIVE.
+
+(g) VIDEO REVIEW + AUTO-PICK (Lotty, Dec 19, 2026): the Brain view
+    also hosts the feed reviewer. For each candidate video in the
+    Behavior Brain crawl results, the panel shows the brain's feedback:
+    detection %, mean visibility, leg visibility, pelvis travel, the
+    action the Pose Brain recognized (with confidence + evidence), and
+    a verdict — FEED / FEED-PARTIAL (window shown) / REJECTED with the
+    measured reason. AUTO-PICK toggle: when on, the reviewer scores
+    sliding 10–20 s windows and automatically queues the top windows
+    per category into the Seed pipeline (license filter still applies
+    FIRST — auto-pick never overrides a license rejection, and every
+    auto-pick is logged with its scores so Lotty can audit the picks).
+
+BUILDER'S NOTES: The reference implementation of this panel's math
+already exists outside the app (DarkoNet v0 verification, Dec 19 2026:
+test 18.75° vs baseline 36.75°, shuffle control 34.31°, per-bone table,
+calibration 0.121→0.026 SW over 8 rounds) — those numbers are the
+SPECIMEN of what the panel displays, not values to hard-code; the app
+computes its own from its own runs. Panel refreshes after any
+benchmark, calibration round, audit, or model change. Keep it one
+screen, no scrolling text walls: verdict, two charts, one table,
+audit strip, controls.
