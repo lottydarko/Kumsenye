@@ -1,5 +1,3 @@
-SUPERSEDED (Dec 19, 2026): this amendment is folded into engine/kumsenye-MASTER-AMENDMENT-2026-12-19.txt — the ONE current paste. Do not paste this file; paste the master instead.
-
 AMENDMENT — add "Face Cast" to the Mesh Generator. Change nothing else.
 
 Feature: after a character mesh is generated/imported, the user can put a

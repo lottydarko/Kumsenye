@@ -492,6 +492,357 @@ export function createTongueGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+// Shared TMJ condyle hinge coordinates (must match lowerPivot in buildOralRigHandle).
+const TMJ_PIVOT_Y = 14;
+const TMJ_PIVOT_Z = -46;
+
+/** Forward transform: lower-jaw local mm -> oral root mm at jawOpenDeg. */
+function lowerLocalToRoot(
+  lx: number,
+  ly: number,
+  lz: number,
+  cosR: number,
+  sinR: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const dy = ly - TMJ_PIVOT_Y;
+  const dz = lz - TMJ_PIVOT_Z;
+  out.set(lx, TMJ_PIVOT_Y + dy * cosR - dz * sinR, TMJ_PIVOT_Z + dy * sinR + dz * cosR);
+  return out;
+}
+
+/** Inverse transform: oral root mm -> lower-jaw local mm at jawOpenDeg. */
+function rootToLowerLocal(
+  rx: number,
+  ry: number,
+  rz: number,
+  cosR: number,
+  sinR: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const dy = ry - TMJ_PIVOT_Y;
+  const dz = rz - TMJ_PIVOT_Z;
+  out.set(rx, TMJ_PIVOT_Y + dy * cosR + dz * sinR, TMJ_PIVOT_Z - dy * sinR + dz * cosR);
+  return out;
+}
+
+/** Returns conservative inner (lingual) half-width & rear-surface Z curve of the lower dental arch. */
+function lowerLingualBounds(teeth: TeethConfig) {
+  const lowerArchHalfW = (teeth.archWidthMm - teeth.overjetMm * 1.1) * 0.5;
+  const lowerArchDepth = Math.max(26, teeth.archDepthMm - teeth.overjetMm * 0.95);
+  // Central/lateral lower incisors have labial-lingual thickness ~5.4 * enamelThickness (~2.7 mm half-depth)
+  // Add a strict clearance margin behind the lingual tooth surface so the tongue never pierces enamel.
+  const lingualBackMargin = 3.2 * teeth.enamelThickness + 1.4;
+  // Lateral molars sit wider than incisors; keep tongue inside inner lingual molar faces.
+  const molarLingualPad = 5.4 * teeth.enamelThickness + 1.0;
+  const innerHalfW = Math.max(10, lowerArchHalfW - molarLingualPad);
+  // Floor-of-mouth resting line seated inside the lower gingival trough, below lower incisal edges.
+  const floorLocalY = -teeth.toothHeightMm * 0.88;
+  // Lower incisal biting plane in lower-jaw local space (used to verify clearance).
+  const lowerIncisalLocalY = 0;
+  return {
+    lowerArchHalfW,
+    lowerArchDepth,
+    lingualBackMargin,
+    innerHalfW,
+    floorLocalY,
+    lowerIncisalLocalY,
+  };
+}
+
+export interface PocketBounds {
+  halfW: number;
+  backZ: number;
+  frontRimZ: number;
+  ceilingPeakY: number;
+  ceilingFrontY: number;
+  ceilingBackY: number;
+  floorLocalY: number;
+  floorFrontRimY: number;
+}
+
+/**
+ * Amendment 20 — Single source of truth for the enclosed Mouth Pocket volume,
+ * sized cleanly AROUND the frozen Amendment 16 tooth arch (never modifying the teeth).
+ */
+export function getMouthPocketBounds(teeth: TeethConfig): PocketBounds {
+  const halfW = teeth.archWidthMm * 0.5 + 7.2;
+  const backZ = -(Math.max(34, teeth.archDepthMm) + 12.5);
+  // Placed ahead of the upper incisor labial face (~+4.3 mm) so the pocket
+  // rim seals cleanly against the inside of the closed lips (-3.0 mm behind lip line on Lotty).
+  const frontRimZ = 5.5;
+  const vaultH = Math.max(12, teeth.toothHeightMm * 1.45);
+  return {
+    halfW,
+    backZ,
+    frontRimZ,
+    ceilingPeakY: teeth.toothHeightMm * 0.85 + vaultH * 0.92 + 2.0,
+    ceilingFrontY: teeth.toothHeightMm * 0.85 + 3.2,
+    ceilingBackY: teeth.toothHeightMm * 0.85 + 4.8,
+    floorLocalY: -teeth.toothHeightMm * 1.15 - 2.4,
+    floorFrontRimY: -teeth.toothHeightMm * 0.88 - 1.5,
+  };
+}
+
+/** Evaluates the anatomical pocket ceiling height (hard palate front -> soft palate back). */
+function evalPocketCeilingY(z: number, x: number, bounds: PocketBounds): number {
+  const span = Math.max(10, bounds.frontRimZ - bounds.backZ);
+  const u = clamp((z - bounds.backZ) / span, 0, 1); // 0 = throat back, 1 = front rim
+  const archProfile = Math.sin(Math.pow(u, 0.78) * Math.PI * 0.94);
+  const ridge = u > 0.74 ? Math.sin(((u - 0.74) / 0.26) * Math.PI) * 1.8 : 0;
+  const midY =
+    bounds.ceilingBackY * (1 - u) +
+    bounds.ceilingFrontY * u +
+    (bounds.ceilingPeakY - Math.max(bounds.ceilingBackY, bounds.ceilingFrontY)) * archProfile +
+    ridge;
+  const latNorm = Math.min(1, Math.abs(x) / Math.max(12, bounds.halfW));
+  const lateralDrop = Math.pow(latNorm, 2.0) * 6.5;
+  return midY - lateralDrop;
+}
+
+/**
+ * Hard pose-space cavity + Mouth Pocket containment clamp applied AFTER all drive values
+ * and BEFORE render, every frame:
+ * (a) Tongue rides rotated lower-jaw frame & floor;
+ * (b) Tongue tip/anterior body stays strictly behind lower incisors;
+ * (c) Tongue body stays above floor and below upper teeth/palate ceiling;
+ * (d) Hard Mouth Pocket wall wins over every pose/preset — nothing escapes the pocket.
+ */
+function clampPointToOralCavity(
+  pt: THREE.Vector3,
+  bounds: ReturnType<typeof lowerLingualBounds>,
+  pocket: PocketBounds,
+  teeth: TeethConfig,
+  cosR: number,
+  sinR: number,
+  tmpLocal: THREE.Vector3,
+  jawOpenDeg: number
+): void {
+  // Step (a) + (b) + floor: transform into the rotated lower-jaw coordinate frame.
+  rootToLowerLocal(pt.x, pt.y, pt.z, cosR, sinR, tmpLocal);
+
+  // Stay strictly inside the inner lingual molar-to-molar width (also well inside inner cheeks).
+  const safeHalfW = Math.min(bounds.innerHalfW, pocket.halfW - 1.5);
+  tmpLocal.x = clamp(tmpLocal.x, -safeHalfW, safeHalfW);
+
+  // Lingual surface Z boundary of the lower parabolic arch at this lateral X.
+  const tNorm = Math.min(1, Math.abs(tmpLocal.x) / Math.max(12, bounds.lowerArchHalfW));
+  const lowerInnerArchZ = -Math.pow(tNorm, 1.72) * bounds.lowerArchDepth - bounds.lingualBackMargin;
+  if (tmpLocal.z > lowerInnerArchZ) {
+    tmpLocal.z = lowerInnerArchZ;
+  }
+  // Never pierce the closed posterior throat wall.
+  if (tmpLocal.z < pocket.backZ + 1.2) {
+    tmpLocal.z = pocket.backZ + 1.2;
+  }
+
+  // Stay above the lowered floor-of-mouth plane (rides DOWN with TMJ rotation).
+  if (tmpLocal.y < bounds.floorLocalY) {
+    tmpLocal.y = bounds.floorLocalY;
+  }
+
+  // Convert back to oral root space.
+  lowerLocalToRoot(tmpLocal.x, tmpLocal.y, tmpLocal.z, cosR, sinR, pt);
+
+  // Step (c): upper teeth / hard palate ceiling in static upper-arch space.
+  const upperArchDepth = Math.max(28, teeth.archDepthMm);
+  const uFromBack = clamp((pt.z + upperArchDepth * 1.12) / (upperArchDepth * 1.12), 0, 1);
+  const vaultH = Math.max(11, teeth.toothHeightMm * 1.35);
+  const palateCeiling =
+    teeth.toothHeightMm * 0.8 + vaultH * Math.sin(Math.pow(uFromBack, 0.72) * Math.PI * 0.9) - 1.4;
+  const pocketCeil = evalPocketCeilingY(pt.z, pt.x, pocket) - 0.8;
+  // Near anterior upper teeth (behind incisors down to biting edge), stay strictly below upper crowns.
+  const upperIncisalEdgeY = -1.2;
+  const anteriorBlend = uFromBack > 0.72 ? clamp((uFromBack - 0.72) / 0.22, 0, 1) : 0;
+  let ceilingY = Math.min(
+    pocketCeil,
+    palateCeiling * (1 - anteriorBlend) + upperIncisalEdgeY * anteriorBlend
+  );
+  // Near closed neutral jaw, keep the tongue body comfortably low inside the lower floor trough.
+  if (jawOpenDeg < 2.0) {
+    const restMaxY = -1.4;
+    ceilingY = Math.min(ceilingY, restMaxY + 1.8 * (jawOpenDeg / 2.0));
+  }
+  if (pt.y > ceilingY) {
+    pt.y = ceilingY;
+  }
+
+  // Step (d): strict Mouth Pocket outer rim/cheek/throat containment.
+  pt.x = clamp(pt.x, -pocket.halfW + 0.8, pocket.halfW - 0.8);
+  pt.z = clamp(pt.z, pocket.backZ + 0.8, pocket.frontRimZ - 0.6);
+}
+
+/**
+ * Builds the skull-rigid upper Mouth Pocket cavity shell (hard/soft palate ceiling,
+ * left & right inner cheek walls, and closed posterior throat wall).
+ * Normals face INWARD with FrontSide culling so from outside the head the pocket is
+ * naturally invisible (zero z-fighting / zero show-through at any angle).
+ */
+function buildUpperPocketShellGeometry(bounds: PocketBounds): THREE.BufferGeometry {
+  const segsZ = 20; // backZ -> frontRimZ
+  const segsArc = 24; // left lower wall -> ceiling -> right lower wall
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const bottomY = -6.0;
+
+  for (let i = 0; i <= segsZ; i += 1) {
+    const u = i / segsZ; // 0 = throat back, 1 = front lip rim
+    const z = bounds.backZ + u * (bounds.frontRimZ - bounds.backZ);
+    // Taper smoothly toward the lip opening at the front rim and slightly toward throat back
+    const frontPinch = u > 0.78 ? 1 - Math.pow((u - 0.78) / 0.22, 1.8) * 0.26 : 1;
+    const backPinch = u < 0.18 ? 1 - Math.pow((0.18 - u) / 0.18, 1.4) * 0.18 : 1;
+    const wHere = bounds.halfW * frontPinch * backPinch;
+
+    for (let j = 0; j <= segsArc; j += 1) {
+      const a = (j / segsArc) * Math.PI; // 0 = right cheek, PI/2 = ceiling apex, PI = left cheek
+      const x = Math.cos(a) * wHere;
+      const roof = evalPocketCeilingY(z, x, bounds);
+      const y = bottomY + Math.pow(Math.sin(a), 0.72) * (roof - bottomY);
+      positions.push(x, y, z);
+    }
+  }
+
+  const stride = segsArc + 1;
+  // Wind triangles so normals point INWARD toward the oral cavity center.
+  for (let i = 0; i < segsZ; i += 1) {
+    for (let j = 0; j < segsArc; j += 1) {
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = (i + 1) * stride + j;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  // Closed posterior throat cap sealing the back of the pocket (normal facing +Z inward).
+  const backCenterIdx = positions.length / 3;
+  const backMidY = (bottomY + evalPocketCeilingY(bounds.backZ, 0, bounds)) * 0.5;
+  positions.push(0, backMidY, bounds.backZ);
+  for (let j = 0; j < segsArc; j += 1) {
+    indices.push(backCenterIdx, j, j + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds the jaw-rigid lower Mouth Pocket floor trough + lower inner cheek skirts +
+ * anterior inner chin-lip wall. Travels as ONE rigid unit with the lower arch on the TMJ arc.
+ */
+function buildLowerPocketFloorGeometry(bounds: PocketBounds): THREE.BufferGeometry {
+  const segsZ = 18;
+  const segsArc = 20;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const rimTopY = 2.8;
+
+  for (let i = 0; i <= segsZ; i += 1) {
+    const u = i / segsZ;
+    const z = bounds.backZ + u * (bounds.frontRimZ - bounds.backZ);
+    const frontPinch = u > 0.78 ? 1 - Math.pow((u - 0.78) / 0.22, 1.8) * 0.26 : 1;
+    const backPinch = u < 0.18 ? 1 - Math.pow((0.18 - u) / 0.18, 1.4) * 0.18 : 1;
+    const wHere = (bounds.halfW - 0.3) * frontPinch * backPinch;
+    const floorMidY = bounds.floorLocalY * (1 - u) + bounds.floorFrontRimY * u - 1.2;
+
+    for (let j = 0; j <= segsArc; j += 1) {
+      const a = (j / segsArc) * Math.PI; // 0 = right rim, PI/2 = deepest floor center, PI = left rim
+      const x = Math.cos(a) * wHere;
+      const y = rimTopY - Math.pow(Math.sin(a), 0.78) * (rimTopY - floorMidY);
+      positions.push(x, y, z);
+    }
+  }
+
+  const stride = segsArc + 1;
+  // Wind triangles so normals point UP/INWARD into the oral cavity.
+  for (let i = 0; i < segsZ; i += 1) {
+    for (let j = 0; j < segsArc; j += 1) {
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = (i + 1) * stride + j;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  // Close anterior inner chin wall right behind the lower incisors/lip rim (normal facing -Z inward).
+  const frontRow = segsZ * stride;
+  const frontCenterIdx = positions.length / 3;
+  positions.push(0, -3.5, bounds.frontRimZ - 0.1);
+  for (let j = 0; j < segsArc; j += 1) {
+    indices.push(frontCenterIdx, frontRow + j, frontRow + j + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds the X-Ray Check pocket outline wireframe (sagittal profile loop + coronal arch loops +
+ * throat wall seal loop) so Amendment 20 seating ("arch inside pocket, pocket inside head") is
+ * instantly inspectable without showing anything in normal render.
+ */
+function buildPocketOutlineGeometries(bounds: PocketBounds): {
+  sagittalGeo: THREE.BufferGeometry;
+  coronalGeo: THREE.BufferGeometry;
+  throatGeo: THREE.BufferGeometry;
+  midZGeo: THREE.BufferGeometry;
+} {
+  // Sagittal centerline profile (roof -> front rim -> floor -> throat back)
+  const sagPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 20; i += 1) {
+    const u = i / 20;
+    const z = bounds.backZ + u * (bounds.frontRimZ - bounds.backZ);
+    sagPts.push(new THREE.Vector3(0, evalPocketCeilingY(z, 0, bounds), z));
+  }
+  sagPts.push(new THREE.Vector3(0, bounds.floorFrontRimY - 1.0, bounds.frontRimZ));
+  sagPts.push(new THREE.Vector3(0, bounds.floorLocalY - 1.0, bounds.backZ));
+
+  // Horizontal outer cheek outline at occlusal midline
+  const corPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 16; i += 1) {
+    const u = i / 16;
+    const z = bounds.backZ + u * (bounds.frontRimZ - bounds.backZ);
+    const frontPinch = u > 0.78 ? 1 - Math.pow((u - 0.78) / 0.22, 1.8) * 0.26 : 1;
+    corPts.push(new THREE.Vector3(bounds.halfW * frontPinch, 0, z));
+  }
+  for (let i = 16; i >= 0; i -= 1) {
+    const u = i / 16;
+    const z = bounds.backZ + u * (bounds.frontRimZ - bounds.backZ);
+    const frontPinch = u > 0.78 ? 1 - Math.pow((u - 0.78) / 0.22, 1.8) * 0.26 : 1;
+    corPts.push(new THREE.Vector3(-bounds.halfW * frontPinch, 0, z));
+  }
+
+  const buildCrossSection = (z: number) => {
+    const pts: THREE.Vector3[] = [];
+    const u = clamp((z - bounds.backZ) / Math.max(10, bounds.frontRimZ - bounds.backZ), 0, 1);
+    const backPinch = u < 0.18 ? 1 - Math.pow((0.18 - u) / 0.18, 1.4) * 0.18 : 1;
+    const wHere = bounds.halfW * backPinch;
+    const floorY = bounds.floorLocalY * (1 - u) + bounds.floorFrontRimY * u - 1.0;
+    for (let i = 0; i <= 24; i += 1) {
+      const a = (i / 24) * Math.PI * 2;
+      const x = Math.cos(a) * wHere;
+      const roof = evalPocketCeilingY(z, x, bounds);
+      const y = Math.sin(a) >= 0 ? Math.sin(a) * roof : Math.sin(a) * Math.abs(floorY);
+      pts.push(new THREE.Vector3(x, y, z));
+    }
+    return new THREE.BufferGeometry().setFromPoints(pts);
+  };
+
+  return {
+    sagittalGeo: new THREE.BufferGeometry().setFromPoints(sagPts),
+    coronalGeo: new THREE.BufferGeometry().setFromPoints(corPts),
+    throatGeo: buildCrossSection(bounds.backZ),
+    midZGeo: buildCrossSection((bounds.backZ + bounds.frontRimZ) * 0.5),
+  };
+}
+
 export interface TongueSamplePoint {
   tipWorld: THREE.Vector3;
   dorsumWorld: THREE.Vector3;
@@ -508,29 +859,57 @@ export function updateTongueGeometry(
   const arr = posAttr.array as Float32Array;
   const rows = TONGUE_SEGS_V + 1;
 
-  const baseWidth = clamp(teeth.archWidthMm * 0.34 * posture.width, 13, 28);
-  const baseThick = clamp(8.4 * posture.thickness, 4.5, 13.5);
-  const baseLen = clamp(teeth.archDepthMm * 1.18 * posture.length, 32, 62);
-  const jawDropMm = jawOpenDeg * 0.38;
+  const clampedJawDeg = clamp(jawOpenDeg, 0, 18);
+  const rotX = degToRad(clampedJawDeg);
+  const cosR = Math.cos(rotX);
+  const sinR = Math.sin(rotX);
+  const bounds = lowerLingualBounds(teeth);
+  const pocket = getMouthPocketBounds(teeth);
 
-  // Spine anchors in local oral mm coordinates
-  const zBack = -teeth.archDepthMm * 1.08;
-  const tipReach = zBack + baseLen + posture.tipZ * 17.5;
-  const tipX = posture.tipX * (teeth.archWidthMm * 0.24);
-  const tipY = -7.0 - jawDropMm * 0.35 + posture.tipY * (14.5 + jawDropMm * 0.35) + posture.curl * 4.2;
+  // Neutral-floor rest parameters scaled cleanly to fit inside the lower arch without touching teeth.
+  const baseWidth = clamp(bounds.innerHalfW * 0.76 * posture.width, 9, bounds.innerHalfW * 0.92);
+  const baseThick = clamp(6.6 * posture.thickness, 3.6, 10.5);
+  const maxRestLen = Math.max(24, bounds.lowerArchDepth - bounds.lingualBackMargin - 2.0);
+  const baseLen = clamp(maxRestLen * 0.88 * posture.length, 24, maxRestLen * 1.04);
 
-  const p0 = new THREE.Vector3(0, -10.5 - jawDropMm * 0.25 + posture.rootLift * 14.5, zBack);
-  const p1 = new THREE.Vector3(
-    tipX * 0.14,
-    -6.2 - jawDropMm * 0.2 + posture.dorsumLift * 14.0 + posture.rootLift * 3.8,
-    zBack + baseLen * 0.36
+  // Build spine control points directly in LOWER-JAW LOCAL space so the tongue base
+  // follows the exact TMJ pivot arc downward as the jaw opens (never floating high).
+  const zBackLocal = -bounds.lowerArchDepth * 0.98;
+  // At rest (tipZ <= -0.1, length <= 1), tip stops well behind lower front incisors.
+  const tipReachLocal = zBackLocal + baseLen + posture.tipZ * 10.5;
+  const tipXLocal = posture.tipX * (bounds.innerHalfW * 0.72);
+  const restFloorMidY = bounds.floorLocalY + baseThick * 0.52;
+  const liftScale = clamp(clampedJawDeg / 12, 0.08, 1.0);
+
+  const p0Local = new THREE.Vector3(0, bounds.floorLocalY + baseThick * 0.42 + posture.rootLift * 7.5 * liftScale, zBackLocal);
+  const p1Local = new THREE.Vector3(
+    tipXLocal * 0.14,
+    restFloorMidY + 1.2 + posture.dorsumLift * 10.5 * liftScale + posture.rootLift * 2.5 * liftScale,
+    zBackLocal + baseLen * 0.34
   );
-  const p2 = new THREE.Vector3(
-    tipX * 0.48,
-    -5.8 - jawDropMm * 0.25 + posture.bladeLift * 13.5 + posture.dorsumLift * 4.2 - posture.curl * 2.1,
-    zBack + baseLen * 0.72 + posture.tipZ * 7.5
+  const p2Local = new THREE.Vector3(
+    tipXLocal * 0.48,
+    restFloorMidY + 0.8 + posture.bladeLift * 9.5 * liftScale + posture.dorsumLift * 2.8 * liftScale - posture.curl * 1.4 * liftScale,
+    zBackLocal + baseLen * 0.7 + posture.tipZ * 4.5
   );
-  const p3 = new THREE.Vector3(tipX, tipY, tipReach);
+  const p3Local = new THREE.Vector3(
+    tipXLocal,
+    restFloorMidY + 0.4 + Math.max(-0.5, posture.tipY) * 10.2 * liftScale + posture.curl * 3.0 * liftScale,
+    tipReachLocal
+  );
+
+  // Transform spine anchors from lower-jaw frame -> oral root frame & clamp spine itself first.
+  const tmpLocal = new THREE.Vector3();
+  const p0 = lowerLocalToRoot(p0Local.x, p0Local.y, p0Local.z, cosR, sinR, new THREE.Vector3());
+  const p1 = lowerLocalToRoot(p1Local.x, p1Local.y, p1Local.z, cosR, sinR, new THREE.Vector3());
+  const p2 = lowerLocalToRoot(p2Local.x, p2Local.y, p2Local.z, cosR, sinR, new THREE.Vector3());
+  const p3 = lowerLocalToRoot(p3Local.x, p3Local.y, p3Local.z, cosR, sinR, new THREE.Vector3());
+
+  // Apply hard pose-space + Mouth Pocket clamp to the control points (post-drive, pre-mesh-build).
+  clampPointToOralCavity(p0, bounds, pocket, teeth, cosR, sinR, tmpLocal, clampedJawDeg);
+  clampPointToOralCavity(p1, bounds, pocket, teeth, cosR, sinR, tmpLocal, clampedJawDeg);
+  clampPointToOralCavity(p2, bounds, pocket, teeth, cosR, sinR, tmpLocal, clampedJawDeg);
+  clampPointToOralCavity(p3, bounds, pocket, teeth, cosR, sinR, tmpLocal, clampedJawDeg);
 
   // Cubic Bezier evaluation helper
   const evalSpine = (u: number, out: THREE.Vector3) => {
@@ -552,6 +931,7 @@ export function updateTongueGeometry(
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
   const upRef = new THREE.Vector3(0, 1, 0);
+  const vPt = new THREE.Vector3();
 
   for (let i = 0; i <= TONGUE_SEGS_U; i += 1) {
     const u = i / TONGUE_SEGS_U;
@@ -563,35 +943,44 @@ export function updateTongueGeometry(
     right.crossVectors(upRef, tang).normalize();
     up.crossVectors(tang, right).normalize();
 
-    // Smooth anatomical taper: thick broad root -> rounded apex tip (closes cleanly at u=1)
-    const tipClose = u > 0.72 ? Math.sqrt(Math.max(0.002, 1 - Math.pow((u - 0.72) / 0.28, 2))) : 1;
+    // Smooth anatomical taper: broad root -> rounded apex tip (closes cleanly at u=1)
+    const tipClose = u > 0.7 ? Math.sqrt(Math.max(0.002, 1 - Math.pow((u - 0.7) / 0.3, 2))) : 1;
     const rootClose = u < 0.08 ? 0.8 + (u / 0.08) * 0.2 : 1;
-    const wHere = baseWidth * (0.98 - Math.pow(u, 1.65) * 0.22) * tipClose * rootClose;
-    const hHere = baseThick * (1.1 - Math.pow(u, 1.15) * 0.62) * tipClose * rootClose;
+    const wHere = baseWidth * (0.96 - Math.pow(u, 1.6) * 0.24) * tipClose * rootClose;
+    const hHere = baseThick * (1.05 - Math.pow(u, 1.15) * 0.58) * tipClose * rootClose;
 
     for (let j = 0; j <= TONGUE_SEGS_V; j += 1) {
       const ang = (j / TONGUE_SEGS_V) * Math.PI * 2;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
 
-      let lx = ca * wHere;
+      const lx = ca * wHere;
       let ly = sa * hHere;
 
       // Flattened anatomical dorsal surface + gentle median sulcus groove
       if (sa > 0) {
-        const sulcus = Math.exp(-Math.pow(ca * 3.4, 2)) * (0.18 + posture.cup * 0.42) * Math.sin(u * Math.PI);
-        const edgeCup = Math.pow(Math.abs(ca), 1.8) * posture.cup * 0.55 * Math.pow(u, 0.7);
-        ly = ly * 0.78 + (edgeCup - sulcus) * hHere;
+        const sulcus = Math.exp(-Math.pow(ca * 3.4, 2)) * (0.16 + posture.cup * 0.38) * Math.sin(u * Math.PI);
+        const edgeCup = Math.pow(Math.abs(ca), 1.8) * posture.cup * 0.48 * Math.pow(u, 0.7);
+        ly = ly * 0.72 + (edgeCup - sulcus) * hHere;
       } else {
         // Subtle ventral lingual frenulum fold beneath mid-blade
         const frenulum = Math.exp(-Math.pow(ca * 5.0, 2)) * Math.sin(Math.max(0, (u - 0.35) / 0.5) * Math.PI);
-        ly = ly * 0.84 - frenulum * hHere * 0.28;
+        ly = ly * 0.74 - frenulum * hHere * 0.22;
       }
 
+      vPt.set(
+        center.x + right.x * lx + up.x * ly,
+        center.y + right.y * lx + up.y * ly,
+        center.z + right.z * lx + up.z * ly
+      );
+
+      // HARD RULE per vertex: teeth & pocket wall always win — clamp AFTER drive values, BEFORE render.
+      clampPointToOralCavity(vPt, bounds, pocket, teeth, cosR, sinR, tmpLocal, clampedJawDeg);
+
       const idx = (i * rows + j) * 3;
-      arr[idx] = center.x + right.x * lx + up.x * ly;
-      arr[idx + 1] = center.y + right.y * lx + up.y * ly;
-      arr[idx + 2] = center.z + right.z * lx + up.z * ly;
+      arr[idx] = vPt.x;
+      arr[idx + 1] = vPt.y;
+      arr[idx + 2] = vPt.z;
     }
   }
 
@@ -613,7 +1002,7 @@ export interface TongueContactReport {
   note: string;
 }
 
-/** Real-time geometric contact estimator between tongue posture and upper dental arch / palate. */
+/** Real-time geometric contact estimator between clamped tongue posture and dental arch / palate. */
 export function evaluateTongueContact(
   posture: TonguePosture,
   teeth: TeethConfig,
@@ -623,44 +1012,51 @@ export function evaluateTongueContact(
   const sample = updateTongueGeometry(probeGeo, posture, teeth, jawOpenDeg);
   probeGeo.dispose();
 
-  const incisorZ = 0;
-  const protrusionMm = Math.round((sample.tipWorld.z - incisorZ) * 10) / 10;
+  const bounds = lowerLingualBounds(teeth);
+  const rotX = degToRad(clamp(jawOpenDeg, 0, 18));
+  const lowerIncisorBackWorld = lowerLocalToRoot(
+    0,
+    bounds.lowerIncisalLocalY,
+    -bounds.lingualBackMargin,
+    Math.cos(rotX),
+    Math.sin(rotX),
+    new THREE.Vector3()
+  );
+  // Negative = strictly behind the inner surface of the lower incisors (safe clearance).
+  const protrusionMm = Math.round((sample.tipWorld.z - lowerIncisorBackWorld.z) * 10) / 10;
   const palateCeilingY = teeth.toothHeightMm * 0.85 + 9.2;
   const alveolarY = teeth.toothHeightMm * 0.72 + 4.8;
   const tipClearanceMm = Math.round((alveolarY - sample.tipWorld.y) * 10) / 10;
   const palateSealMm = Math.round((palateCeilingY - sample.dorsumWorld.y) * 10) / 10;
 
   let zone = 'Neutral Floor';
-  let note = 'Clear oral airway space behind lower arch.';
-  if (protrusionMm > 3.5) {
-    zone = 'Extended / Out';
-    note = 'Apex extends past upper incisors for expressive beat.';
-  } else if (protrusionMm > -2.5 && sample.tipWorld.y > -3.5 && sample.tipWorld.y < teeth.toothHeightMm * 0.6) {
-    zone = 'Interdental /TH/';
-    note = 'Tip seated between incisal edges for dental fricatives.';
+  let note = 'Resting on the lowered floor behind lower incisors with clear margin.';
+  if (protrusionMm >= -0.25 && jawOpenDeg >= 2.5) {
+    zone = 'Clamped at Incisors';
+    note = 'Hard pose-space clamp stopped the tongue at the inner tooth face — teeth win.';
   } else if (posture.rootLift > 0.72 && sample.tipWorld.y < 1.5) {
     zone = 'Velar /K/ /G/';
-    note = 'Posterior root approaches soft palate / velum.';
-  } else if (tipClearanceMm <= 2.2 && protrusionMm <= -2.0 && posture.curl > 0.45) {
+    note = 'Posterior root approaches soft palate / velum inside the dental arch.';
+  } else if (tipClearanceMm <= 2.6 && posture.curl > 0.45) {
     zone = 'Retroflex /R/';
-    note = 'Tip curled toward postalveolar ridge with cupped edges.';
-  } else if (tipClearanceMm <= 2.2) {
+    note = 'Tip curled toward postalveolar ridge behind the incisors.';
+  } else if (tipClearanceMm <= 2.6 && jawOpenDeg >= 2.0) {
     zone = 'Alveolar Spot';
-    note = 'Ideal resting seal directly behind upper incisors.';
-  } else if (palateSealMm <= 3.0) {
+    note = 'Tip lifted cleanly behind upper incisors.';
+  } else if (palateSealMm <= 3.2 && jawOpenDeg >= 2.0) {
     zone = 'Hard Palate';
     note = 'Mid-dorsum vaulted toward palatal arch.';
-  } else if (posture.cup > 0.6 && sample.tipWorld.y > 0) {
+  } else if (posture.cup > 0.6 && jawOpenDeg >= 1.5) {
     zone = 'Sibilant Groove';
-    note = 'Raised margins form tight central /S/ airflow channel.';
+    note = 'Raised margins form tight central /S/ airflow channel behind teeth.';
   }
 
   return { zone, tipClearanceMm, palateSealMm, protrusionMm, note };
 }
 
 /**
- * Live expression blend for VSplatStage: gently animates the user's resting tongue posture
- * alongside real-time facial mocap channels so speech looks naturally articulated.
+ * Live expression blend for VSplatStage: keeps the tongue resting cleanly on the lowered
+ * jaw floor as jawOpen increases, and returns to the rest pose when jaw closes.
  */
 export function modulateTongueForExpression(
   base: TonguePosture,
@@ -674,17 +1070,41 @@ export function modulateTongueForExpression(
   }
 ): TonguePosture {
   const open = clamp(expr.jawOpen, 0, 1);
+  // At neutral (no active jaw opening), return exact floor-rest posture with zero forward drift.
+  if (open <= 0.03) {
+    return {
+      ...base,
+      tipX: 0,
+      tipY: Math.min(base.tipY, -0.78),
+      tipZ: Math.min(base.tipZ, -0.45),
+      bladeLift: Math.min(base.bladeLift, 0.08),
+      dorsumLift: Math.min(base.dorsumLift, 0.14),
+      rootLift: Math.min(base.rootLift, 0.18),
+      curl: 0,
+    };
+  }
   const wide = clamp(Math.max(expr.mouthWide, expr.smile), 0, 1);
   const round = clamp(Math.max(expr.mouthFunnel, expr.pucker), 0, 1);
   return {
     ...base,
-    tipX: clamp(base.tipX + expr.jawShift * 0.45, -1, 1),
-    tipY: clamp(base.tipY - open * 0.68 + wide * 0.14, -1, 1),
-    tipZ: clamp(base.tipZ - round * 0.35 + open * 0.12, -1, 1),
-    bladeLift: clamp(base.bladeLift - open * 0.38 + wide * 0.16, 0, 1),
-    dorsumLift: clamp(base.dorsumLift - open * 0.32 + round * 0.24, 0, 1),
-    rootLift: clamp(base.rootLift + round * 0.28, 0, 1),
+    tipX: clamp(base.tipX + expr.jawShift * 0.35, -0.75, 0.75),
+    tipY: clamp(base.tipY - open * 0.35 + wide * 0.08, -1, 0.4),
+    // Retract slightly as jaw opens or rounds — never push forward into incisors.
+    tipZ: clamp(Math.min(base.tipZ, -0.32) - round * 0.25, -1, -0.25),
+    bladeLift: clamp(base.bladeLift * (1 - open * 0.45) + wide * 0.08, 0, 0.55),
+    dorsumLift: clamp(base.dorsumLift * (1 - open * 0.35) + round * 0.18, 0, 0.6),
+    rootLift: clamp(base.rootLift + round * 0.22, 0, 0.75),
   };
+}
+
+export interface PocketContainmentReport {
+  escapedTongueVertices: number;
+  escapedToothMeshes: number;
+  maxFrontZMm: number;
+  pocketFrontRimZMm: number;
+  pocketBackZMm: number;
+  pocketHalfWMm: number;
+  contained: boolean;
 }
 
 export interface OralRigHandle {
@@ -692,9 +1112,13 @@ export interface OralRigHandle {
   upperGroup: THREE.Group;
   lowerGroup: THREE.Group; // pivoted at anatomical TMJ hinge
   tongueMesh: THREE.Mesh;
+  pocketShellUpper: THREE.Mesh;
+  pocketShellLower: THREE.Mesh;
+  pocketOutline: THREE.Group;
   palateGuide: THREE.Mesh;
   lipGuide: THREE.LineLoop;
   toothMeshes: Map<string, THREE.Mesh>;
+  getContainmentReport: () => PocketContainmentReport;
   update: (cfg: OralRigConfig, jawOpenDeg: number, liveTongue?: TonguePosture, selectedKey?: string | null) => void;
   dispose: () => void;
 }
@@ -853,6 +1277,57 @@ export function buildOralRigHandle(options?: {
   tongueMesh.receiveShadow = true;
   root.add(tongueMesh);
 
+  // Amendment 20 — Dark interior cavity material for the enclosed Mouth Pocket.
+  // Inward-facing FrontSide ensures zero show-through / zero z-fighting from outside the head.
+  const pocketInteriorMat = new THREE.MeshStandardMaterial({
+    color: '#1b0c0e',
+    roughness: 0.92,
+    metalness: 0.0,
+    side: THREE.FrontSide,
+  });
+
+  // Dedicated X-Ray Check outline material so seating ("arch inside pocket, pocket inside head") is instant to inspect.
+  const pocketOutlineMat = new THREE.LineBasicMaterial({
+    color: 0x5ea3d9,
+    transparent: true,
+    opacity: 0.85,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const pocketRimMat = new THREE.LineBasicMaterial({
+    color: 0xe09f3e,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const pocketShellUpper = new THREE.Mesh(new THREE.BufferGeometry(), pocketInteriorMat);
+  pocketShellUpper.name = 'mouth-pocket-upper-shell';
+  upperGroup.add(pocketShellUpper);
+
+  const pocketShellLower = new THREE.Mesh(new THREE.BufferGeometry(), pocketInteriorMat);
+  pocketShellLower.name = 'mouth-pocket-lower-floor';
+  lowerGroup.add(pocketShellLower);
+
+  const pocketOutline = new THREE.Group();
+  pocketOutline.name = 'mouth-pocket-xray-outline';
+  pocketOutline.visible = false;
+  const pocketSagLine = new THREE.LineLoop(new THREE.BufferGeometry(), pocketOutlineMat);
+  const pocketCorLine = new THREE.LineLoop(new THREE.BufferGeometry(), pocketOutlineMat);
+  const pocketThroatLine = new THREE.LineLoop(new THREE.BufferGeometry(), pocketOutlineMat);
+  const pocketMidLine = new THREE.LineLoop(new THREE.BufferGeometry(), pocketOutlineMat);
+  const rimPtsInit: THREE.Vector3[] = [];
+  for (let i = 0; i < 48; i += 1) {
+    const a = (i / 48) * Math.PI * 2;
+    rimPtsInit.push(new THREE.Vector3(Math.cos(a) * 25, Math.sin(a) * 2.5, 5.4));
+  }
+  const pocketRimLine = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rimPtsInit), pocketRimMat);
+  pocketRimLine.name = 'mouth-pocket-lip-rim';
+  pocketOutline.add(pocketSagLine, pocketCorLine, pocketThroatLine, pocketMidLine, pocketRimLine);
+  root.add(pocketOutline);
+
   // Palate / alveolar ridge guide dome
   const palateGuide = new THREE.Mesh(new THREE.BufferGeometry(), palateMat);
   palateGuide.name = 'palate-guide';
@@ -870,6 +1345,16 @@ export function buildOralRigHandle(options?: {
   );
   lipGuide.name = 'lip-aperture-guide';
   root.add(lipGuide);
+
+  let latestContainment: PocketContainmentReport = {
+    escapedTongueVertices: 0,
+    escapedToothMeshes: 0,
+    maxFrontZMm: 0,
+    pocketFrontRimZMm: 5.4,
+    pocketBackZMm: -54.0,
+    pocketHalfWMm: 35.0,
+    contained: true,
+  };
 
   let prevTeethKey = '';
   let prevCutaway = false;
@@ -900,10 +1385,30 @@ export function buildOralRigHandle(options?: {
       }
       m.needsUpdate = true;
     }
+    // Pocket interior renders right behind teeth/tongue (order 4) with depthTest+depthWrite
+    // and FrontSide inward normals so normal view reads rich cavity depth with zero exterior leak.
+    pocketInteriorMat.depthTest = !xray;
+    pocketInteriorMat.depthWrite = !xray;
+    pocketInteriorMat.transparent = xray || liveSplatMount;
+    pocketInteriorMat.opacity = xray ? 0.22 : 1.0;
+    pocketInteriorMat.needsUpdate = true;
+
     const order = xray ? 18 : liveSplatMount ? 5 : 0;
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
-        obj.renderOrder = order;
+        if (obj === pocketShellUpper || obj === pocketShellLower) {
+          obj.renderOrder = xray ? 16 : liveSplatMount ? 4 : 0;
+        } else if (
+          obj === pocketSagLine ||
+          obj === pocketCorLine ||
+          obj === pocketThroatLine ||
+          obj === pocketMidLine ||
+          obj === pocketRimLine
+        ) {
+          obj.renderOrder = 26;
+        } else {
+          obj.renderOrder = order;
+        }
       }
     });
   };
@@ -934,7 +1439,13 @@ export function buildOralRigHandle(options?: {
     tongueMat.clearcoat = clamp(tongue.wetness, 0, 1);
     tongueMat.roughness = 0.65 - clamp(tongue.wetness, 0, 1) * 0.32;
 
-    // Update mandibular hinge angle (positive X rotation swings +Z teeth downward)
+    // Seat both arches cleanly at the occlusal midline so rest bite meets with zero vertical gap
+    // (without touching any sculpted tooth geometry, dimensions, or finish).
+    const halfBite = teeth.overbiteMm * 0.5;
+    upperGroup.position.y = -halfBite;
+    lowerGroup.position.y = -TMJ_PIVOT_Y + halfBite;
+
+    // Update mandibular hinge angle (positive X rotation swings +Z teeth downward & back on TMJ arc)
     lowerPivot.rotation.x = degToRad(clamp(jawOpenDeg, 0, 18));
 
     // Update lip guide dynamically to match jaw opening
@@ -997,6 +1508,41 @@ export function buildOralRigHandle(options?: {
 
       palateGuide.geometry.dispose();
       palateGuide.geometry = buildPalateGuideGeometry(teeth, cutaway);
+
+      const pocketBoundsRebuild = getMouthPocketBounds(teeth);
+      pocketShellUpper.geometry.dispose();
+      pocketShellUpper.geometry = buildUpperPocketShellGeometry(pocketBoundsRebuild);
+      pocketShellLower.geometry.dispose();
+      pocketShellLower.geometry = buildLowerPocketFloorGeometry(pocketBoundsRebuild);
+
+      const outlines = buildPocketOutlineGeometries(pocketBoundsRebuild);
+      pocketSagLine.geometry.dispose();
+      pocketSagLine.geometry = outlines.sagittalGeo;
+      pocketCorLine.geometry.dispose();
+      pocketCorLine.geometry = outlines.coronalGeo;
+      pocketThroatLine.geometry.dispose();
+      pocketThroatLine.geometry = outlines.throatGeo;
+      pocketMidLine.geometry.dispose();
+      pocketMidLine.geometry = outlines.midZGeo;
+    }
+
+    const pocketBounds = getMouthPocketBounds(teeth);
+    // Keep the Mouth Pocket outline visible ONLY in explicit X-Ray Check mode.
+    pocketOutline.visible = Boolean(cfg.mount.xrayMode);
+    if (pocketOutline.visible) {
+      const rAttr = pocketRimLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const rx = pocketBounds.halfW * 0.74;
+      const ry = Math.max(1.4, 2.2 + jawOpenDeg * 0.68);
+      for (let i = 0; i < 48; i += 1) {
+        const a = (i / 48) * Math.PI * 2;
+        rAttr.setXYZ(
+          i,
+          Math.cos(a) * rx,
+          Math.sin(a) * ry - jawOpenDeg * 0.14,
+          pocketBounds.frontRimZ
+        );
+      }
+      rAttr.needsUpdate = true;
     }
 
     // Apply per-tooth material (including live selection highlight)
@@ -1014,6 +1560,89 @@ export function buildOralRigHandle(options?: {
 
     palateGuide.visible = cfg.showPalateGuide;
     updateTongueGeometry(tongueGeo, tongue, teeth, jawOpenDeg);
+
+    // Post-drive Mouth Pocket containment audit & safety clamp check (oral-root local mm space).
+    let escapedTongueVertices = 0;
+    let maxFrontZMm = -999;
+    const tAttr = tongueGeo.getAttribute('position') as THREE.BufferAttribute;
+    const tArr = tAttr.array as Float32Array;
+    for (let i = 0; i < tAttr.count; i += 1) {
+      const tx = tArr[i * 3];
+      const tz = tArr[i * 3 + 2];
+      if (tz > maxFrontZMm) maxFrontZMm = tz;
+      if (
+        Math.abs(tx) > pocketBounds.halfW + 0.05 ||
+        tz < pocketBounds.backZ - 0.05 ||
+        tz > pocketBounds.frontRimZ + 0.05
+      ) {
+        escapedTongueVertices += 1;
+        tArr[i * 3] = clamp(tx, -pocketBounds.halfW + 0.4, pocketBounds.halfW - 0.4);
+        tArr[i * 3 + 2] = clamp(tz, pocketBounds.backZ + 0.4, pocketBounds.frontRimZ - 0.4);
+      }
+    }
+    if (escapedTongueVertices > 0) tAttr.needsUpdate = true;
+
+    let escapedToothMeshes = 0;
+    root.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const localToRoot = new THREE.Matrix4();
+    const box = new THREE.Box3();
+    for (const mesh of toothMeshes.values()) {
+      if (!mesh.visible) continue;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      localToRoot.multiplyMatrices(invRoot, mesh.matrixWorld);
+      box.copy(mesh.geometry.boundingBox!).applyMatrix4(localToRoot);
+      if (box.max.z > maxFrontZMm) maxFrontZMm = box.max.z;
+      const outX =
+        box.min.x < -pocketBounds.halfW - 0.5
+          ? -pocketBounds.halfW + 0.1 - box.min.x
+          : box.max.x > pocketBounds.halfW + 0.5
+            ? pocketBounds.halfW - 0.1 - box.max.x
+            : 0;
+      const outZ =
+        box.min.z < pocketBounds.backZ - 0.5
+          ? pocketBounds.backZ + 0.1 - box.min.z
+          : box.max.z > pocketBounds.frontRimZ + 0.5
+            ? pocketBounds.frontRimZ - 0.1 - box.max.z
+            : 0;
+      if (outX !== 0 || outZ !== 0) {
+        // Hard pocket wall wins over aggressive custom tooth overrides.
+        mesh.position.x += outX;
+        mesh.position.z += outZ;
+        mesh.updateMatrixWorld(true);
+        escapedToothMeshes += 1;
+      }
+    }
+
+    // Clamp gum vertices back inside the pocket volume if an extreme custom arch preset exceeds the walls.
+    for (const gum of [upperGumMesh, lowerGumMesh]) {
+      const gAttr = gum.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!gAttr) continue;
+      const gArr = gAttr.array as Float32Array;
+      let changed = false;
+      for (let i = 0; i < gAttr.count; i += 1) {
+        const gx = gArr[i * 3];
+        const gz = gArr[i * 3 + 2];
+        const cx = clamp(gx, -pocketBounds.halfW + 0.15, pocketBounds.halfW - 0.15);
+        const cz = clamp(gz, pocketBounds.backZ + 0.15, pocketBounds.frontRimZ - 0.15);
+        if (cx !== gx || cz !== gz) {
+          gArr[i * 3] = cx;
+          gArr[i * 3 + 2] = cz;
+          changed = true;
+        }
+      }
+      if (changed) gAttr.needsUpdate = true;
+    }
+
+    latestContainment = {
+      escapedTongueVertices,
+      escapedToothMeshes,
+      maxFrontZMm: Math.round(maxFrontZMm * 100) / 100,
+      pocketFrontRimZMm: pocketBounds.frontRimZ,
+      pocketBackZMm: pocketBounds.backZ,
+      pocketHalfWMm: pocketBounds.halfW,
+      contained: escapedTongueVertices === 0 && escapedToothMeshes === 0,
+    };
   };
 
   const dispose = () => {
@@ -1028,6 +1657,16 @@ export function buildOralRigHandle(options?: {
     palateMat.dispose();
     upperGumMesh.geometry.dispose();
     lowerGumMesh.geometry.dispose();
+    pocketShellUpper.geometry.dispose();
+    pocketShellLower.geometry.dispose();
+    pocketInteriorMat.dispose();
+    pocketSagLine.geometry.dispose();
+    pocketCorLine.geometry.dispose();
+    pocketThroatLine.geometry.dispose();
+    pocketMidLine.geometry.dispose();
+    pocketRimLine.geometry.dispose();
+    pocketOutlineMat.dispose();
+    pocketRimMat.dispose();
     tongueGeo.dispose();
     palateGuide.geometry.dispose();
     lipGuide.geometry.dispose();
@@ -1039,10 +1678,244 @@ export function buildOralRigHandle(options?: {
     upperGroup,
     lowerGroup,
     tongueMesh,
+    pocketShellUpper,
+    pocketShellLower,
+    pocketOutline,
     palateGuide,
     lipGuide,
     toothMeshes,
+    getContainmentReport: () => latestContainment,
     update,
     dispose,
   };
 }
+
+export interface AnatomicalFaceBasis {
+  origin: THREE.Vector3;
+  axisR: THREE.Vector3; // anatomical left (+X in viewer-facing front frame)
+  axisU: THREE.Vector3; // anatomical up (+Y)
+  axisF: THREE.Vector3; // outward face forward (+Z = R × U, det = +1)
+  lipSpanWorld: number;
+}
+
+/**
+ * Builds a skull-stable right-handed face orthonormal basis strictly from facial landmarks
+ * (never from the neck/head bone origin, which varies across Pinoc cast members like Bradley).
+ */
+export function buildAnatomicalFaceBasis(
+  lipL: THREE.Vector3,
+  lipR: THREE.Vector3,
+  eyeL: THREE.Vector3 | null,
+  eyeR: THREE.Vector3 | null,
+  lipUpper: THREE.Vector3 | null,
+  fallbackForward: THREE.Vector3,
+  unitScale = 1
+): AnatomicalFaceBasis | null {
+  const lipSpanWorld = lipL.distanceTo(lipR);
+  if (!Number.isFinite(lipSpanWorld) || lipSpanWorld < 0.015 * unitScale) return null;
+
+  const mouthMid = lipL.clone().lerp(lipR, 0.5);
+  const axisR = lipL.clone().sub(lipR);
+  if (axisR.lengthSq() < 1e-10) return null;
+  axisR.normalize();
+
+  const axisU = new THREE.Vector3(0, 1, 0);
+  if (eyeL && eyeR) {
+    const eyeMid = eyeL.clone().lerp(eyeR, 0.5);
+    axisU.subVectors(eyeMid, mouthMid);
+  }
+  axisU.addScaledVector(axisR, -axisU.dot(axisR));
+  if (axisU.lengthSq() < 1e-10) axisU.set(0, 1, 0);
+  axisU.normalize();
+
+  // Right-handed outward face normal: +X (char left / viewer right) × +Y (up) = +Z (toward viewer).
+  const axisF = new THREE.Vector3().crossVectors(axisR, axisU);
+  if (axisF.lengthSq() < 1e-10) {
+    axisF.copy(fallbackForward);
+  }
+  axisF.normalize();
+
+  // Sanity guard: if fallback forward disagrees wildly with landmark cross product, re-orthogonalize.
+  if (eyeL && eyeR) {
+    // Re-ensure U is strictly orthogonal to F and R (det = +1).
+    axisU.crossVectors(axisF, axisR).normalize();
+  } else if (axisF.dot(fallbackForward) < 0) {
+    axisF.negate();
+    axisU.negate();
+  }
+
+  const origin = mouthMid.clone();
+  if (lipUpper) {
+    const deltaF = lipUpper.clone().sub(mouthMid).dot(axisF);
+    if (Math.abs(deltaF) < 0.025 * unitScale) {
+      origin.addScaledVector(axisF, deltaF);
+    }
+  }
+
+  return { origin, axisR, axisU, axisF, lipSpanWorld };
+}
+
+export interface RenderSpaceCheckResult {
+  poseSpaceOk: boolean;
+  poseEscapedCount: number;
+  renderSpaceOk: boolean;
+  renderEscapedCount: number;
+  contained: boolean; // ONLY true when renderSpaceOk === true (Amendment 23 Rule 1)
+  maxDeviationMm: number;
+  rootDriftXMm: number;
+  rootDriftYMm: number;
+  rootDriftZMm: number;
+  maxFrontLipZMm: number;
+  reason: string | null;
+}
+
+/**
+ * Amendment 23 Rule 1 — True RENDER-SPACE containment verification.
+ * Runs AFTER the full transform chain (`ch.matrixWorld`, `headMat`, `localInHead`, per-cast mount
+ * offset, `oralHandle.root.matrixWorld`, `lowerPivot.rotation.x`). Projects rendered world-space
+ * tooth bounding corners and tongue vertices into the INDEPENDENT live anatomical face frame.
+ * Never calls `invRoot` (which would hide a detached/floating mount).
+ */
+export function verifyOralRenderSpaceContainment(
+  handle: OralRigHandle,
+  faceBasis: AnatomicalFaceBasis,
+  opts: {
+    jawOpenDeg: number;
+    expectedSeatZMm: number;
+    expectedOffsetXMm?: number;
+    expectedOffsetYMm?: number;
+  }
+): RenderSpaceCheckResult {
+  handle.root.updateMatrixWorld(true);
+  const pose = handle.getContainmentReport();
+  const poseEscapedCount = pose.escapedTongueVertices + pose.escapedToothMeshes;
+  const poseSpaceOk = pose.contained && poseEscapedCount === 0;
+
+  const worldScaleVec = new THREE.Vector3();
+  const rootPosW = new THREE.Vector3();
+  handle.root.getWorldPosition(rootPosW);
+  handle.root.getWorldScale(worldScaleVec);
+  const worldScale = Math.max(1e-7, (Math.abs(worldScaleVec.x) + Math.abs(worldScaleVec.y) + Math.abs(worldScaleVec.z)) / 3);
+  const mmPerWorld = 1 / worldScale;
+
+  const toFaceMm = (worldPt: THREE.Vector3, out: THREE.Vector3) => {
+    const dx = worldPt.x - faceBasis.origin.x;
+    const dy = worldPt.y - faceBasis.origin.y;
+    const dz = worldPt.z - faceBasis.origin.z;
+    out.set(
+      (dx * faceBasis.axisR.x + dy * faceBasis.axisR.y + dz * faceBasis.axisR.z) * mmPerWorld,
+      (dx * faceBasis.axisU.x + dy * faceBasis.axisU.y + dz * faceBasis.axisU.z) * mmPerWorld,
+      (dx * faceBasis.axisF.x + dy * faceBasis.axisF.y + dz * faceBasis.axisF.z) * mmPerWorld
+    );
+    return out;
+  };
+
+  const rootFaceMm = toFaceMm(rootPosW, new THREE.Vector3());
+  const rootDriftXMm = Math.round(Math.abs(rootFaceMm.x - (opts.expectedOffsetXMm ?? 0)) * 100) / 100;
+  const rootDriftYMm = Math.round(Math.abs(rootFaceMm.y - (opts.expectedOffsetYMm ?? 0)) * 100) / 100;
+  const rootDriftZMm = Math.round(Math.abs(rootFaceMm.z - opts.expectedSeatZMm) * 100) / 100;
+
+  const lipHalfSpanMm = (faceBasis.lipSpanWorld * 0.5) * mmPerWorld;
+  const maxCheekXMm = Math.max(30, lipHalfSpanMm * 1.24 + 4.0);
+  // Closed mouth: nothing oral may sit on or ahead of the closed lip line (0 mm).
+  // Open mouth: stay recessed inside the open lip pocket rim (+2.5 mm safety envelope).
+  const maxAllowedFrontZMm = opts.jawOpenDeg <= 1.0 ? -0.5 : 2.5;
+  const maxTopYMm = 22.0;
+  const minBottomYMm = -(22.0 + opts.jawOpenDeg * 1.6);
+
+  let renderEscapedCount = 0;
+  let maxDeviationMm = Math.max(rootDriftXMm, rootDriftYMm, rootDriftZMm);
+  let maxFrontLipZMm = -999;
+  const reasons: string[] = [];
+
+  if (rootDriftXMm > 3.5) {
+    renderEscapedCount += 1;
+    reasons.push(`mount drifted ${rootDriftXMm.toFixed(1)}mm laterally`);
+  }
+  if (rootDriftYMm > 4.0) {
+    renderEscapedCount += 1;
+    reasons.push(`mount drifted ${rootDriftYMm.toFixed(1)}mm vertically`);
+  }
+  if (rootDriftZMm > 3.5) {
+    renderEscapedCount += 1;
+    reasons.push(`mount drifted ${rootDriftZMm.toFixed(1)}mm fore/aft`);
+  }
+
+  const tmpW = new THREE.Vector3();
+  const tmpF = new THREE.Vector3();
+  let toothOutCount = 0;
+
+  for (const mesh of handle.toothMeshes.values()) {
+    if (!mesh.visible) continue;
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const lb = mesh.geometry.boundingBox!;
+    const xs = [lb.min.x, lb.max.x];
+    const ys = [lb.min.y, lb.max.y];
+    const zs = [lb.min.z, lb.max.z];
+    let meshFailed = false;
+    for (const bx of xs) {
+      for (const by of ys) {
+        for (const bz of zs) {
+          tmpW.set(bx, by, bz).applyMatrix4(mesh.matrixWorld);
+          toFaceMm(tmpW, tmpF);
+          if (tmpF.z > maxFrontLipZMm) maxFrontLipZMm = tmpF.z;
+          const overX = Math.max(0, Math.abs(tmpF.x) - maxCheekXMm);
+          const overZ = Math.max(0, tmpF.z - maxAllowedFrontZMm);
+          const overY = Math.max(0, tmpF.y - maxTopYMm, minBottomYMm - tmpF.y);
+          const dev = Math.max(overX, overZ, overY);
+          if (dev > 0.25) {
+            meshFailed = true;
+            if (dev > maxDeviationMm) maxDeviationMm = dev;
+          }
+        }
+      }
+    }
+    if (meshFailed) toothOutCount += 1;
+  }
+
+  if (toothOutCount > 0) {
+    renderEscapedCount += toothOutCount;
+    reasons.push(`${toothOutCount} tooth mesh(es) outside render-space pocket`);
+  }
+
+  // Sample actual rendered tongue vertices in world space
+  let tongueOutCount = 0;
+  const tAttr = handle.tongueMesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (tAttr) {
+    handle.tongueMesh.updateMatrixWorld(true);
+    const matW = handle.tongueMesh.matrixWorld;
+    for (let i = 0; i < tAttr.count; i += 2) {
+      tmpW.fromBufferAttribute(tAttr, i).applyMatrix4(matW);
+      toFaceMm(tmpW, tmpF);
+      if (tmpF.z > maxFrontLipZMm) maxFrontLipZMm = tmpF.z;
+      const overX = Math.max(0, Math.abs(tmpF.x) - maxCheekXMm);
+      const overZ = Math.max(0, tmpF.z - maxAllowedFrontZMm);
+      const overY = Math.max(0, tmpF.y - maxTopYMm, minBottomYMm - tmpF.y);
+      const dev = Math.max(overX, overZ, overY);
+      if (dev > 0.25) {
+        tongueOutCount += 1;
+        if (dev > maxDeviationMm) maxDeviationMm = dev;
+      }
+    }
+  }
+  if (tongueOutCount > 0) {
+    renderEscapedCount += tongueOutCount;
+    reasons.push(`${tongueOutCount} tongue vertex sample(s) outside render-space pocket`);
+  }
+
+  const renderSpaceOk = renderEscapedCount === 0;
+  return {
+    poseSpaceOk,
+    poseEscapedCount,
+    renderSpaceOk,
+    renderEscapedCount,
+    contained: renderSpaceOk,
+    maxDeviationMm: Math.round(maxDeviationMm * 100) / 100,
+    rootDriftXMm,
+    rootDriftYMm,
+    rootDriftZMm,
+    maxFrontLipZMm: Math.round((maxFrontLipZMm === -999 ? 0 : maxFrontLipZMm) * 100) / 100,
+    reason: reasons.length > 0 ? reasons.join(' · ') : null,
+  };
+}
+

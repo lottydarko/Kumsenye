@@ -57,7 +57,7 @@ const TONGUE_SWATCHES = [
 ];
 
 const SPEECH_SEQUENCE: { label: string; jawDeg: number; posture: Partial<TonguePosture> }[] = [
-  { label: 'Rest /M/', jawDeg: 1.5, posture: { tipX: 0, tipY: 0.62, tipZ: -0.1, bladeLift: 0.58, dorsumLift: 0.65, rootLift: 0.3, curl: 0.08, cup: 0.1 } },
+  { label: 'Rest /M/', jawDeg: 0.0, posture: { tipX: 0, tipY: -0.78, tipZ: -0.45, bladeLift: 0.08, dorsumLift: 0.14, rootLift: 0.18, curl: 0.0, cup: 0.08 } },
   { label: '/ɑ/ "ah"', jawDeg: 11.5, posture: { tipX: 0, tipY: -0.62, tipZ: -0.15, bladeLift: 0.06, dorsumLift: 0.12, rootLift: 0.28, curl: -0.12, cup: 0.28 } },
   { label: '/l/ "la"', jawDeg: 7.5, posture: { tipX: 0, tipY: 0.94, tipZ: 0.05, bladeLift: 0.42, dorsumLift: 0.2, rootLift: 0.3, curl: 0.35, cup: 0.0 } },
   { label: '/i/ "ee"', jawDeg: 3.4, posture: { tipX: 0, tipY: 0.12, tipZ: -0.05, bladeLift: 0.72, dorsumLift: 0.78, rootLift: 0.32, curl: -0.08, cup: 0.22 } },
@@ -246,7 +246,10 @@ export function OralStudio({ onNotify }: OralStudioProps) {
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.setSize(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)), false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = true;
@@ -427,20 +430,32 @@ export function OralStudio({ onNotify }: OralStudioProps) {
     };
     rafId = requestAnimationFrame(animate);
 
+    let resizeRaf = 0;
+    let lastW = 0;
+    let lastH = 0;
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const w = Math.max(1, entry.contentRect.width);
-      const h = Math.max(1, entry.contentRect.height);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      const w = Math.max(1, Math.round(entry.contentRect.width));
+      const h = Math.max(1, Math.round(entry.contentRect.height));
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (disposed) return;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      });
     });
     ro.observe(container);
 
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       ro.disconnect();
       controls.removeEventListener('start', cancelLerp);
       controls.dispose();

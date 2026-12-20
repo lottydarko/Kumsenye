@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kumsenye — Cast Loader</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111214;
+      --surface: #181a1e;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #eceef0;
+      --muted: #8f96a3;
+      --amber: #e09f3e;
+      --ok: #6ec382;
+      --err: #d46262;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 640px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .mode {
+      display: inline-block;
+      margin-bottom: 14px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      border: 1px solid rgba(224, 159, 62, 0.35);
+      background: rgba(224, 159, 62, 0.12);
+      color: #f0cfa0;
+    }
+    p {
+      margin: 0 0 16px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    button {
+      background: var(--amber);
+      color: #111214;
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .ghost {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      border: 1px solid var(--border);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    ul {
+      list-style: none;
+      margin: 0 0 18px;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    li {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 12px;
+      font-size: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    li:last-child { border-bottom: 0; }
+    .status-ok { color: var(--ok); }
+    .status-err { color: var(--err); }
+    .status-wait { color: var(--muted); }
+    .status-work { color: var(--amber); }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .summary { color: var(--text); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Kumsenye Cast Loader</h1>
+    <div id="modeBadge" class="mode"></div>
+    <p id="modeNote"></p>
+
+    <label for="castUrl">Cast Base URL (folder with the 6 .vsplat files + standing-idle.glb)</label>
+    <div class="row">
+      <input id="castUrl" type="text" placeholder="cast/" />
+      <button id="runBtn" type="button">Load Cast</button>
+    </div>
+
+    <ul id="list"></ul>
+
+    <div class="footer">
+      <span id="summary" class="summary">Ready to load 7 cast assets into browser storage.</span>
+      <a href="/" class="ghost">Back to Studio</a>
+    </div>
+  </main>
+
+  <script>
+    const DB_NAME = 'kumsenye_stage_assets_v1';
+    const DB_VERSION = 1;
+    const VSPLAT_STORE = 'vsplats';
+    const IDLE_STORE = 'idle';
+
+    const CAST_FILES = [
+      { store: VSPLAT_STORE, key: 'lotty', file: 'lotty.vsplat' },
+      { store: VSPLAT_STORE, key: 'sevan', file: 'sevan.vsplat' },
+      { store: VSPLAT_STORE, key: 'paris', file: 'paris.vsplat' },
+      { store: VSPLAT_STORE, key: 'belly', file: 'belly.vsplat' },
+      { store: VSPLAT_STORE, key: 'bradley', file: 'bradley.vsplat' },
+      { store: VSPLAT_STORE, key: 'bank-teller', file: 'bank-teller.vsplat' },
+      { store: IDLE_STORE, key: 'standing-idle', file: 'standing-idle.glb' },
+    ];
+
+    const isInstallerOrigin =
+      (location.hostname === '127.0.0.1' || location.hostname === 'localhost') &&
+      location.port === '8077';
+
+    const modeBadge = document.getElementById('modeBadge');
+    const modeNote = document.getElementById('modeNote');
+    if (isInstallerOrigin) {
+      modeBadge.textContent = 'mode: installer staging (127.0.0.1:8077)';
+      modeNote.textContent =
+        'Running on the local installer origin. Files written here stay in installer staging; open the shared Kumsenye app to pull them directly into the app origin.';
+    } else {
+      modeBadge.textContent = 'mode: in-app direct store (' + location.origin + ')';
+      modeNote.textContent =
+        'Running inside Kumsenye on the same origin. Loaded binaries write directly to IndexedDB "kumsenye_stage_assets_v1" so reloading the app mounts the full cast on stage.';
+    }
+
+    const params = new URLSearchParams(location.search);
+    const castInput = document.getElementById('castUrl');
+    castInput.value = params.get('cast') || 'cast/';
+
+    const listEl = document.getElementById('list');
+    const summaryEl = document.getElementById('summary');
+    const runBtn = document.getElementById('runBtn');
+
+    function renderList(states) {
+      listEl.innerHTML = '';
+      for (const item of CAST_FILES) {
+        const st = states[item.key] || { cls: 'status-wait', text: 'pending' };
+        const li = document.createElement('li');
+        const left = document.createElement('span');
+        left.textContent = item.file + ' → ' + item.store + '[' + item.key + ']';
+        const right = document.createElement('span');
+        right.className = st.cls;
+        right.textContent = st.text;
+        li.appendChild(left);
+        li.appendChild(right);
+        listEl.appendChild(li);
+      }
+    }
+
+    function openDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(VSPLAT_STORE)) db.createObjectStore(VSPLAT_STORE);
+          if (!db.objectStoreNames.contains(IDLE_STORE)) db.createObjectStore(IDLE_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('Could not open IndexedDB'));
+      });
+    }
+
+    function putAsset(db, storeName, key, name, buffer) {
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put({ name, buffer }, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+      });
+    }
+
+    function fmtMb(bytes) {
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function joinUrl(base, file) {
+      const clean = (base || 'cast/').trim();
+      return clean.endsWith('/') ? clean + file : clean + '/' + file;
+    }
+
+    const states = {};
+    renderList(states);
+
+    runBtn.addEventListener('click', async () => {
+      const base = castInput.value.trim() || 'cast/';
+      runBtn.disabled = true;
+      summaryEl.textContent = 'Opening storage…';
+      let ok = 0;
+      let failed = 0;
+
+      let db;
+      try {
+        db = await openDb();
+      } catch (err) {
+        summaryEl.textContent = 'Storage error: ' + (err && err.message ? err.message : String(err));
+        runBtn.disabled = false;
+        return;
+      }
+
+      for (const item of CAST_FILES) {
+        states[item.key] = { cls: 'status-work', text: 'loading…' };
+        renderList(states);
+        const url = joinUrl(base, item.file);
+        try {
+          const res = await fetch(url);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('text/html')) throw new Error('Received HTML instead of binary');
+          const buffer = await res.arrayBuffer();
+          if (!buffer || buffer.byteLength === 0) throw new Error('Empty file (0 bytes)');
+          await putAsset(db, item.store, item.key, item.file, buffer);
+          states[item.key] = { cls: 'status-ok', text: '✓ ' + fmtMb(buffer.byteLength) };
+          ok += 1;
+        } catch (err) {
+          states[item.key] = {
+            cls: 'status-err',
+            text: '✗ ' + (err && err.message ? err.message : 'failed'),
+          };
+          failed += 1;
+        }
+        renderList(states);
+      }
+
+      db.close();
+      summaryEl.textContent =
+        failed === 0
+          ? '✓ All ' + ok + ' cast assets stored. Reload the studio to mount them on stage.'
+          : ok + ' stored, ' + failed + ' failed. Check the base URL and CORS headers.';
+      runBtn.disabled = false;
+    });
+  </script>
+</body>
+</html>

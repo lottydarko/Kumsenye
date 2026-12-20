@@ -48,6 +48,7 @@ export interface ArchiveSearchResult {
 }
 
 export interface ArchiveMp4Choice {
+  identifier?: string;
   name: string;
   url: string;
   sizeBytes: number;
@@ -78,6 +79,13 @@ export interface SourceTrackFrame {
   legVisibility: number;
   landmarks: PoseLandmarkLike[] | null;
   worldLandmarks: PoseLandmarkLike[] | null;
+  /** Optional 21-landmark hand detections per side when hand landmarker is loaded. */
+  hands?: {
+    left: PoseLandmarkLike[] | null;
+    right: PoseLandmarkLike[] | null;
+  } | null;
+  /** Optional secondary-tracker ensemble agreement per landmark index. */
+  ensembleAgreement?: Record<number, { agreed: boolean; deltaSw: number }>;
 }
 
 export interface LegVisibilityProfile {
@@ -154,6 +162,236 @@ export interface FrameErrorEntry {
   meanError: number; // in shoulder-widths
 }
 
+export type HandGainKey = 'hand_scale_l' | 'hand_scale_r' | 'finger_curl_l' | 'finger_curl_r';
+
+export type CalibrationGainKey = BodyBoneName | HandGainKey;
+
+export interface HandLandmarkPair {
+  left: PoseLandmarkLike[] | null;
+  right: PoseLandmarkLike[] | null;
+}
+
+export interface ElbowSideCheck {
+  side: 'left' | 'right';
+  bone: 'lowerarm_l' | 'lowerarm_r';
+  status: 'pass' | 'flipped' | 'suspect';
+  disagreementPct: number;
+  suspectFrames: number[];
+  hyperextensionClampedFrames: number[];
+  flipRanges: { startFrame: number; endFrame: number; reason: string }[];
+}
+
+export interface ElbowValidationReport {
+  left: ElbowSideCheck;
+  right: ElbowSideCheck;
+  suspectFrameMap: Record<number, ('left' | 'right')[]>;
+  summary: string;
+}
+
+export type AuditFrameStatus = 'clean' | 're-solved' | 'repaired' | 'predicted-tail' | 'unrecoverable';
+
+export type AuditReasonCode =
+  | 'low-visibility'
+  | 'ensemble-disagreement'
+  | 'elbow-suspect'
+  | 'twist-low-confidence'
+  | 'floor-penetration'
+  | 'foot-skate'
+  | 'bone-length-deviation'
+  | 'accel-exceeded'
+  | 'FACING_FLIP_REPAIRED';
+
+export interface AuditRangeEntry {
+  startFrame: number;
+  endFrame: number;
+  action: 're-solved' | 'repaired-by-interpolation' | 'predicted-tail-prior' | 'unrecoverable';
+  reasons: AuditReasonCode[];
+}
+
+export interface AuditReport {
+  totalFrames: number;
+  cleanFrames: number;
+  repairedFrames: number;
+  predictedFrames: number;
+  unrecoverableFrames: number;
+  cleanPct: number;
+  repairedPct: number;
+  unrecoverablePct: number;
+  frameStatuses: AuditFrameStatus[];
+  frameReasons: AuditReasonCode[][];
+  ranges: AuditRangeEntry[];
+  unrecoverableGaps: { startFrame: number; endFrame: number }[];
+  exceedsTenPctGate: boolean;
+  summary: string;
+}
+
+export interface FramePostureSample {
+  frameIndex: number;
+  pelvisHeightM: number;
+  pelvisTravelM: number;
+  spineShares: [number, number, number, number, number];
+  spineLeanDeg: number;
+  twistDeg: number;
+  twistJitterDegPerFrame: number;
+  twistLowConfidence: boolean;
+  occlusionSuspectedJoints: number[];
+  contestedJoints: number[];
+  elbowSuspectSides: ('left' | 'right')[];
+  handPoseOnlyLeft: boolean;
+  handPoseOnlyRight: boolean;
+  footContactLeft: boolean;
+  footContactRight: boolean;
+  footSkateSw: number;
+  floorPenetrationSw: number;
+}
+
+export interface PostureAnalysisReport {
+  samples: FramePostureSample[];
+  twistLowConfidenceFrames: number[];
+  occlusionSuspectedMap: Record<number, number[]>;
+  contestedFramePct: number;
+  handCoverageLeftPct: number;
+  handCoverageRightPct: number;
+  handsPoseOnlySegment: boolean;
+  handsNote: string;
+  floorYSw: number;
+  footSkateSw: number;
+  floorPenetrationSw: number;
+  boneLengthVariancePct: number;
+  velocityCapSwPerS: number;
+  accelCapSwPerS2: number;
+  facing?: FacingSolverReport;
+}
+
+export interface TurnSegmentEntry {
+  direction: 'turn-left' | 'turn-right';
+  startFrame: number;
+  endFrame: number;
+  midpointFrame: number;
+  startFacingDeg: number;
+  endFacingDeg: number;
+  deltaDeg: number;
+}
+
+export interface FacingFrameSample {
+  frameIndex: number;
+  facingDeg: number;
+  twistDeg: number;
+  chestYawRawDeg: number;
+  pelvisYawRawDeg: number;
+  pelvisYawSmoothedDeg: number;
+  footYawDeg: number | null;
+  contested: boolean;
+  flipRepaired: boolean;
+  clampedStep: boolean;
+}
+
+export interface FacingSolverReport {
+  twistMinDeg: number;
+  twistMaxDeg: number;
+  twistMedianStepDeg: number;
+  facingFlipRepairedFrames: number[];
+  facingFlipRepairedPct: number;
+  facingFlipRanges: { startFrame: number; endFrame: number; offsetDeg: number }[];
+  facingExceedsTenPct: boolean;
+  contestedFacingFrames: number[];
+  contestedFacingPct: number;
+  turns: TurnSegmentEntry[];
+  perFrame: FacingFrameSample[];
+  summary: string;
+}
+
+export interface BrainBenchmarkPerBone {
+  bone: string;
+  label: string;
+  converterErr: number;
+  baselineErr: number;
+  correcting: boolean;
+}
+
+export interface BrainBenchmarkState {
+  clipId: string;
+  clipName: string;
+  unit: 'deg' | 'SW';
+  computedAt: number;
+  converterKind: ActiveConverterKind;
+  converterError: number;
+  baselineError: number;
+  shuffleError: number | null;
+  shuffleFailed: boolean;
+  perFrame: { frameIndex: number; converterErr: number; baselineErr: number }[];
+  perBone: BrainBenchmarkPerBone[];
+  worstFrameIndex: number;
+}
+
+export interface AutoPickCandidateVerdict {
+  identifier: string;
+  title: string;
+  category: BehaviorCategoryId;
+  licenseClass: LicenseClass;
+  detectionPct: number | null;
+  meanVisibility: number | null;
+  legVisibility: number | null;
+  pelvisTravelM: number | null;
+  actionLabel: string | null;
+  actionConfidence: number | null;
+  actionEvidence: string[];
+  windowStartSec: number;
+  windowLengthSec: number;
+  verdict: 'FEED' | 'FEED-PARTIAL' | 'REJECTED';
+  reason: string;
+  score: number;
+  queuedAt?: number;
+}
+
+export interface AccuracyReport {
+  overallErrorSw: number | null;
+  footSkateSw: number;
+  floorPenetrationSw: number;
+  boneLengthVariancePct: number;
+  contestedFramePct: number;
+  auditSummary: string;
+  handsStatus: string;
+  benchmarkLabel?: string;
+}
+
+export interface PoseSegmentEntry {
+  prototype: string;
+  startFrame: number;
+  endFrame: number;
+  meanEnergy: number;
+}
+
+export interface PoseBrainInterpretation {
+  source: 'audit-passed-rig';
+  prototypes: string[];
+  segments: PoseSegmentEntry[];
+  turnSegments?: TurnSegmentEntry[];
+  recognition: {
+    category: BehaviorCategoryId;
+    subLabel: string;
+    confidence: number;
+    evidence: string[];
+  } | null;
+  predictedTailFrames: number[];
+  computedAt: number;
+}
+
+export interface DarkoNetModelMeta {
+  id: string;
+  name: string;
+  version: string;
+  fileName: string;
+  byteLength: number;
+  uploadedAt: number;
+  candidateBenchmarkScore: number | null;
+  baselineBenchmarkScore: number | null;
+  beatsBaseline: boolean;
+  statusNote: string;
+}
+
+export type ActiveConverterKind = 'bend-rule' | 'darkonet';
+
 export interface CompareReport {
   status: 'ok' | 'render-untrackable';
   reason: string | null;
@@ -167,6 +405,11 @@ export interface CompareReport {
   worstFrames: FrameErrorEntry[]; // top 5
   perJoint: JointErrorEntry[];
   perFrame: FrameErrorEntry[];
+  /** Per-frame per-landmark error map in SW for heat strip visualization (frameIdx -> lmIdx -> error). */
+  perFrameJointErrors?: Record<number, Record<number, number>>;
+  /** Dedicated hand comparison rows (landmarks 0,4,8,12,16,20 per side). */
+  handPerJoint?: JointErrorEntry[];
+  handPerFrameJointErrors?: Record<number, Record<string, number>>;
   computedAt: number;
 }
 
@@ -182,11 +425,107 @@ export interface TrainingRoundLog {
   kept: boolean;
   isRegression: boolean;
   note: string;
-  gains: Partial<Record<BodyBoneName, number>>;
+  gains: Partial<Record<CalibrationGainKey, number>>;
   worstJoints: { jointName: string; meanError: number }[];
 }
 
-export type DanceLearnStatus = 'draft' | 'scored' | 'learned';
+export type DanceLearnStatus = 'draft' | 'scored' | 'learned' | 'reference-only';
+
+export type CompactLandmarkTuple = [number, number, number];
+
+export type ScanStatus =
+  | 'idle'
+  | 'streaming'
+  | 'fallback'
+  | 'tracking'
+  | 'kept'
+  | 'rejected'
+  | 'error';
+
+export interface ScanHudState {
+  title: string;
+  identifier: string;
+  status: ScanStatus;
+  currentTimeSec: number;
+  frameIndex: number;
+  totalFrames: number;
+  pctScanned: number;
+  detectionPct: number;
+  detectedFrames: number;
+  scannedFrames: number;
+  statusMessage: string;
+  verdictBadge: string | null;
+  errorMessage: string | null;
+}
+
+export interface PreservationReport {
+  energyRetainedPct: number;
+  peakRetentionPct: number;
+  movementErrorSw: number;
+  timingDriftMs: number;
+  presentationDeltaDeg: number;
+  chestOpennessDeltaPct: number;
+  headHeightDeltaSw: number;
+  breathSynced: boolean;
+  weakFlag: boolean;
+  weakReasons: string[];
+  balanceNote?: string;
+  balanceMinMarginMm?: number;
+  footSkateBeforeMm?: number;
+  footSkateAfterMm?: number;
+  physicsOverrideStatus?: 'PASS' | 'FAIL';
+  physicsOverrideReason?: string | null;
+  summaryLine: string;
+  faceImitationLine?: string;
+  measuredAt: number;
+}
+
+export interface WhisperWord {
+  w: string;
+  t0: number;
+  t1: number;
+}
+
+export interface WhisperTranscript {
+  words: WhisperWord[];
+  durationSec: number;
+  phraseBreaksSec: number[];
+  sourceName?: string;
+}
+
+export interface GraftBenchmarkResult {
+  clipName: string;
+  maskStartFrame: number;
+  maskEndFrame: number;
+  interpolationErrSw: number;
+  poseBrainErrSw: number;
+  ensembleErrSw: number;
+  winner: 'interpolation' | 'pose-brain' | 'ensemble';
+  note: string;
+  measuredAt: number;
+}
+
+export interface MirrorTakeComparison {
+  takeAName: string;
+  takeBName: string;
+  framesCompared: number;
+  leftVsRightDeltaDeg: number;
+  symmetryVerdict: 'symmetric' | 'asymmetry-flagged';
+  summary: string;
+  measuredAt: number;
+}
+
+export interface LongVideoChunkRecord {
+  clipId: string;
+  chunkIndex: number;
+  totalChunks: number;
+  startFrame: number;
+  endFrame: number;
+  overlapFrames: number;
+  detectionPct: number;
+  frames: KumsenyeMocapRigFile['frames'];
+  createdAt: number;
+}
 
 export interface SavedDanceEntry {
   id: string;
@@ -201,12 +540,24 @@ export interface SavedDanceEntry {
   pelvisTravelMeters?: number;
   pelvisPathBroken?: boolean;
   bendCheck?: BendSelfCheckReport;
+  elbowCheck?: ElbowValidationReport;
+  audit?: AuditReport;
+  facing?: FacingSolverReport;
+  accuracy?: AccuracyReport;
+  poseBrain?: PoseBrainInterpretation;
+  preservation?: PreservationReport;
+  graftBenchmark?: GraftBenchmarkResult;
+  whisperTranscript?: WhisperTranscript;
+  converterUsed?: ActiveConverterKind;
+  converterModelVersion?: string;
   bestScore: number | null;
   status: DanceLearnStatus;
   learnedReason: string | null;
-  gains: Partial<Record<BodyBoneName, number>>;
+  gains: Partial<Record<CalibrationGainKey, number>>;
   rig: KumsenyeMocapRigFile;
   rounds: TrainingRoundLog[];
+  /** Compact quantized 33-landmark pose per frame (null = undetected) for honest Library skeleton playback. */
+  previewLandmarks?: (CompactLandmarkTuple[] | null)[];
   createdAt: number;
   updatedAt: number;
 }
@@ -219,6 +570,7 @@ export interface SequenceJoinIssue {
   maxBoneJumpDeg: number;
   hipJumpMeters: number;
   flagged: boolean;
+  isCutPoint?: boolean;
   reason: string | null;
 }
 
@@ -248,6 +600,7 @@ export type SeedStage =
   | 'grab'
   | 'track'
   | 'convert'
+  | 'audit'
   | 'render'
   | 'compare'
   | 'correct'
@@ -267,6 +620,7 @@ export interface SeedLogEntry {
   segmentLengthSec: number;
   outcome: SeedOutcome;
   reason: string;
+  verdictBadge?: string;
   score?: number | null;
   pelvisTravelMeters?: number;
 }

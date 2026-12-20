@@ -359,11 +359,11 @@ export interface TonguePreset {
 export const TONGUE_PRESETS: TonguePreset[] = [
   {
     id: 'rest-palatal',
-    label: 'Rest · Palate',
-    phoneme: 'M / N rest',
-    note: 'Tip rests lightly at the alveolar ridge ("the spot"), dorsum gently vaulted against palate.',
-    jawPreviewDeg: 1.5,
-    posture: { tipX: 0, tipY: 0.62, tipZ: -0.1, bladeLift: 0.58, dorsumLift: 0.65, rootLift: 0.3, curl: 0.08, cup: 0.1 },
+    label: 'Rest · Floor',
+    phoneme: 'Neutral rest',
+    note: 'Relaxed rest pose lying on the floor of the mouth, tip clear behind the lower incisors, touching nothing.',
+    jawPreviewDeg: 0.0,
+    posture: { tipX: 0, tipY: -0.78, tipZ: -0.45, bladeLift: 0.08, dorsumLift: 0.14, rootLift: 0.18, curl: 0.0, cup: 0.08, width: 0.9, thickness: 0.82, length: 0.92 },
   },
   {
     id: 'low-open',
@@ -439,49 +439,260 @@ export const TONGUE_PRESETS: TonguePreset[] = [
   },
 ];
 
+/**
+ * Amendment 16 Part 1 — CANON tooth freeze for Lotty.
+ * 28 sculpted teeth · Arch Preset: Natural · Natural Ivory · Healthy Coral
+ * Arch Width 58.0 mm · Arch Depth 42.0 mm · Smile Curve +1.4 mm · Overbite 2.2 mm.
+ */
+export const CANON_LOTTY_TEETH: Readonly<TeethConfig> = Object.freeze({
+  presetId: 'natural',
+  archWidthMm: 58.0,
+  archDepthMm: 42.0,
+  curveOfSpeeMm: 1.4,
+  overbiteMm: 2.2,
+  overjetMm: 2.0,
+  toothHeightMm: 10.2,
+  toothWidthScale: 1.0,
+  enamelThickness: 1.0,
+  gumShowMm: 5.5,
+  diastemaMm: 0.0,
+  canineLengthMm: 0.3,
+  lateralStepMm: 0.6,
+  irregularity: 0.08,
+  enamelFinish: 'natural' as EnamelFinish,
+  gumShade: 'healthy-coral' as GumShade,
+  upperOverrides: Object.freeze({}) as Record<string, ToothOverride>,
+  lowerOverrides: Object.freeze({}) as Record<string, ToothOverride>,
+});
+
+/** Measured seat offset placing upper incisor labial face 4.2 mm behind the closed lip line (3–5 mm target). */
+export const CANON_LOTTY_SEAT_Z_MM = -8.5;
+
+export function freezeLottyCanonTeeth(cfg: OralRigConfig): OralRigConfig {
+  return {
+    ...cfg,
+    teeth: {
+      ...CANON_LOTTY_TEETH,
+      upperOverrides: {},
+      lowerOverrides: {},
+    },
+  };
+}
+
+/**
+ * Amendment 23 — Per-cast oral mount & pocket profiles for all 6 Pinoc cast members.
+ * Each character owns their own seat, arch fill ratio, pocket bounds, and render-space verdict.
+ * A PASS on one character never implies a PASS on another.
+ */
+export const CAST_ORAL_IDS = [
+  'lotty',
+  'sevan',
+  'paris',
+  'belly',
+  'bradley',
+  'bank-teller',
+] as const;
+
+export type CastOralId = (typeof CAST_ORAL_IDS)[number];
+
+export interface CastOralMountProfile {
+  castId: string;
+  castName: string;
+  archFillRatio: number;
+  seatZMm: number;
+  offsetXMm: number;
+  offsetYMm: number;
+  pitchDeg: number;
+  scale: number;
+  pocketHalfWScale: number;
+  pocketBackZPadMm: number;
+  pocketFrontRimZMm: number;
+  note: string;
+}
+
+export const DEFAULT_CAST_ORAL_PROFILES: Record<string, CastOralMountProfile> = {
+  lotty: {
+    castId: 'lotty',
+    castName: 'Lotty',
+    archFillRatio: 0.80,
+    seatZMm: CANON_LOTTY_SEAT_Z_MM,
+    offsetXMm: 0,
+    offsetYMm: 0,
+    pitchDeg: 0,
+    scale: 0.96,
+    pocketHalfWScale: 1.0,
+    pocketBackZPadMm: 12.5,
+    pocketFrontRimZMm: 5.5,
+    note: 'Canon teeth frozen · labial face ~4.1 mm behind closed lip line.',
+  },
+  sevan: {
+    castId: 'sevan',
+    castName: 'Sevan',
+    archFillRatio: 0.78,
+    seatZMm: -9.0,
+    offsetXMm: 0,
+    offsetYMm: -0.4,
+    pitchDeg: 0,
+    scale: 0.94,
+    pocketHalfWScale: 0.98,
+    pocketBackZPadMm: 12.5,
+    pocketFrontRimZMm: 5.4,
+    note: 'Fitted anatomical lip-eye mount · slightly deeper seat.',
+  },
+  paris: {
+    castId: 'paris',
+    castName: 'Paris',
+    archFillRatio: 0.78,
+    seatZMm: -8.6,
+    offsetXMm: 0,
+    offsetYMm: -0.2,
+    pitchDeg: 0,
+    scale: 0.93,
+    pocketHalfWScale: 0.96,
+    pocketBackZPadMm: 12.0,
+    pocketFrontRimZMm: 5.3,
+    note: 'Fitted anatomical lip-eye mount · narrower cheek clearance.',
+  },
+  belly: {
+    castId: 'belly',
+    castName: 'Belly',
+    archFillRatio: 0.79,
+    seatZMm: -9.0,
+    offsetXMm: 0,
+    offsetYMm: -0.3,
+    pitchDeg: 0,
+    scale: 0.95,
+    pocketHalfWScale: 1.0,
+    pocketBackZPadMm: 12.5,
+    pocketFrontRimZMm: 5.4,
+    note: 'Fitted anatomical lip-eye mount · verified inside mouth pocket.',
+  },
+  bradley: {
+    castId: 'bradley',
+    castName: 'Bradley',
+    archFillRatio: 0.76,
+    seatZMm: -9.4,
+    offsetXMm: 0,
+    offsetYMm: -0.6,
+    pitchDeg: 0,
+    scale: 0.92,
+    pocketHalfWScale: 0.95,
+    pocketBackZPadMm: 13.0,
+    pocketFrontRimZMm: 5.2,
+    note: 'Refitted (Am 23) · anatomical lip-eye basis fixes cheek drift at 3/4 turn & −15° jaw.',
+  },
+  'bank-teller': {
+    castId: 'bank-teller',
+    castName: 'Bank Teller',
+    archFillRatio: 0.78,
+    seatZMm: -8.8,
+    offsetXMm: 0,
+    offsetYMm: -0.3,
+    pitchDeg: 0,
+    scale: 0.94,
+    pocketHalfWScale: 0.98,
+    pocketBackZPadMm: 12.5,
+    pocketFrontRimZMm: 5.4,
+    note: 'Fitted anatomical lip-eye mount · verified per-cast pocket.',
+  },
+};
+
+export function getCastOralProfile(castId: string, castName?: string): CastOralMountProfile {
+  const found = DEFAULT_CAST_ORAL_PROFILES[castId];
+  if (found) return found;
+  return {
+    castId,
+    castName: castName ?? castId,
+    archFillRatio: 0.77,
+    seatZMm: -9.0,
+    offsetXMm: 0,
+    offsetYMm: -0.4,
+    pitchDeg: 0,
+    scale: 0.93,
+    pocketHalfWScale: 0.96,
+    pocketBackZPadMm: 12.5,
+    pocketFrontRimZMm: 5.3,
+    note: 'Default anatomical lip-eye mount (requires render-space verification).',
+  };
+}
+
+/**
+ * Amendment 23 Rule 1 — Dual containment verdict separating POSE-SPACE and RENDER-SPACE.
+ * The word "contained" may ONLY be true when renderSpaceOk === true.
+ */
+export interface CastContainmentVerdict {
+  castId: string;
+  castName: string;
+  poseSpaceOk: boolean;
+  poseEscapedCount: number;
+  poseNote: string;
+  renderSpaceOk: boolean;
+  renderEscapedCount: number;
+  renderNote: string;
+  /** True ONLY when renderSpaceOk passes — never inferred from pose space alone. */
+  contained: boolean;
+  maxDeviationMm: number;
+  worstJawDeg: number;
+  worstHeadYawDeg: number;
+  worstReason: string | null;
+  samplesChecked: number;
+  faultInjected?: boolean;
+  testedAt: number;
+}
+
+export const CAST_CONTAINMENT_STORAGE_KEY = 'kumsenye_cast_containment_v1';
+export const CAST_CONTAINMENT_EVENT = 'kumsenye:cast-containment-changed';
+
+export function loadCastContainmentVerdicts(): Record<string, CastContainmentVerdict> {
+  try {
+    const raw = window.localStorage.getItem(CAST_CONTAINMENT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, CastContainmentVerdict>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCastContainmentVerdict(verdict: CastContainmentVerdict): void {
+  try {
+    const map = loadCastContainmentVerdicts();
+    map[verdict.castId] = verdict;
+    window.localStorage.setItem(CAST_CONTAINMENT_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent(CAST_CONTAINMENT_EVENT, { detail: verdict }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const DEFAULT_ORAL_RIG: OralRigConfig = {
   app: 'kumsenye-oral',
   version: 1,
   teeth: {
-    presetId: 'natural',
-    archWidthMm: 58,
-    archDepthMm: 42,
-    curveOfSpeeMm: 1.4,
-    overbiteMm: 2.2,
-    overjetMm: 2.0,
-    toothHeightMm: 10.2,
-    toothWidthScale: 1.0,
-    enamelThickness: 1.0,
-    gumShowMm: 5.5,
-    diastemaMm: 0.0,
-    canineLengthMm: 0.3,
-    lateralStepMm: 0.6,
-    irregularity: 0.08,
-    enamelFinish: 'natural',
-    gumShade: 'healthy-coral',
+    ...CANON_LOTTY_TEETH,
     upperOverrides: {},
     lowerOverrides: {},
   },
   tongue: {
     presetId: 'rest-palatal',
     tipX: 0,
-    tipY: 0.62,
-    tipZ: -0.1,
-    bladeLift: 0.58,
-    dorsumLift: 0.65,
-    rootLift: 0.3,
-    curl: 0.08,
-    cup: 0.1,
-    width: 1.0,
-    thickness: 1.0,
-    length: 1.0,
+    tipY: -0.78,
+    tipZ: -0.45,
+    bladeLift: 0.08,
+    dorsumLift: 0.14,
+    rootLift: 0.18,
+    curl: 0.0,
+    cup: 0.08,
+    width: 0.9,
+    thickness: 0.82,
+    length: 0.92,
     wetness: 0.72,
     colorHex: '#b85c62',
   },
   mount: {
     offsetXMm: 0,
     offsetYMm: 0,
-    offsetZMm: -9.5,
+    offsetZMm: CANON_LOTTY_SEAT_Z_MM,
     pitchDeg: 0,
     scale: 0.96,
     xrayMode: false,
@@ -515,6 +726,8 @@ export function loadOralRig(): OralRigConfig {
       mount: {
         ...DEFAULT_ORAL_RIG.mount,
         ...(parsed.mount ?? {}),
+        // X-Ray is a temporary inspection view mode — never boot into it by default.
+        xrayMode: false,
       },
     };
   } catch {

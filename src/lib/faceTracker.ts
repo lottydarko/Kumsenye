@@ -256,10 +256,39 @@ export function clearSavedLipBaseline(): void {
   }
 }
 
+export type FaceMuscleGroupKey =
+  | 'brow'
+  | 'eyelids'
+  | 'cheeks'
+  | 'nose'
+  | 'lipCorners'
+  | 'lips'
+  | 'jaw'
+  | 'chin';
+
+export interface FaceMuscleConfidence {
+  /** 0..1 tracking clarity & occlusion-adjusted sensitivity per anatomical group */
+  scores: Record<FaceMuscleGroupKey, number>;
+  /** 0..1 overall composite muscle tracking clarity */
+  overallConfidence: number;
+  /** Left vs right directional pull differences (-1..1, positive = left stronger) */
+  asymmetries: {
+    brow: number;
+    eyelids: number;
+    cheeks: number;
+    lipCorners: number;
+  };
+  /** Human-readable weak/occluded muscle group notices */
+  weakMuscles: string[];
+  /** Compact caption summary formatted for stage/viewer */
+  summaryLine: string;
+}
+
 export interface DetectionFrameResult {
   landmarks?: { x: number; y: number; z: number }[];
   expression?: LiveExpression;
   structure?: FacialStructureMetrics | null;
+  muscleConfidence?: FaceMuscleConfidence | null;
   features?: number[]; // 18-dim composite feature vector for online training
   aiPrediction?: EmotionPrediction | null;
   rawSample?: RawLipSample | null;
@@ -752,6 +781,84 @@ function computeHeadAlignedGeometry(
         contortion: round2(rawContortion),
       },
     },
+  };
+}
+
+/**
+ * Computes Amendment 22 Face Fidelity confidence & asymmetry across the 8 anatomical
+ * facial muscle groups using head yaw/profile occlusion, landmark spread, and L/R deltas.
+ */
+export function computeFaceMuscleConfidence(
+  landmarks: { x: number; y: number; z: number }[] | undefined,
+  expression: LiveExpression,
+  structure: FacialStructureMetrics | null | undefined,
+  avgLuma = 128
+): FaceMuscleConfidence {
+  const yawAbs = Math.abs(structure?.headYawDeg ?? 0);
+  const yawSigned = structure?.headYawDeg ?? 0; // positive = turned right (exposes left cheek less or more depending on mirror)
+  const pitchAbs = Math.abs(structure?.headPitchDeg ?? 0);
+  const eyeSpan = structure?.eyeSpan ?? 0.14;
+
+  // Base clarity drops smoothly on extreme turn (> 32 deg), tiny scale, or very dim luminance
+  const scaleQ = clamp01((eyeSpan - 0.035) / 0.09);
+  const lightQ = clamp01((avgLuma - 22) / 55);
+  const baseQ = clamp01((landmarks && landmarks.length >= 468 ? 0.96 : 0.45) * (0.45 + 0.35 * scaleQ + 0.2 * lightQ));
+
+  // Side-specific yaw occlusion factor (turns > 25 deg attenuate the far cheek/brow/lid)
+  const farSideOcclusion = clamp01((yawAbs - 22) / 48);
+  const leftOcclusion = yawSigned < -20 ? farSideOcclusion : farSideOcclusion * 0.25;
+  const rightOcclusion = yawSigned > 20 ? farSideOcclusion : farSideOcclusion * 0.25;
+
+  const browQ = round2(clamp01(baseQ * (1 - farSideOcclusion * 0.35)));
+  const eyelidsQ = round2(clamp01(baseQ * (1 - farSideOcclusion * 0.45) * (landmarks && landmarks.length >= 473 ? 1 : 0.8)));
+  const cheekLQ = clamp01(baseQ * (1 - leftOcclusion * 0.72));
+  const cheekRQ = clamp01(baseQ * (1 - rightOcclusion * 0.72));
+  const cheeksQ = round2((cheekLQ + cheekRQ) * 0.5);
+  const noseQ = round2(clamp01(baseQ * (1 - Math.max(0, yawAbs - 45) / 60)));
+  const lipCornersQ = round2(clamp01(baseQ * (1 - farSideOcclusion * 0.55)));
+  const lipsQ = round2(clamp01(baseQ * (1 - Math.max(0, pitchAbs - 30) / 50)));
+  const jawQ = round2(clamp01(baseQ * (1 - farSideOcclusion * 0.25)));
+  const chinQ = round2(clamp01(baseQ * (1 - Math.max(0, pitchAbs - 25) / 55)));
+
+  const scores: Record<FaceMuscleGroupKey, number> = {
+    brow: browQ,
+    eyelids: eyelidsQ,
+    cheeks: cheeksQ,
+    nose: noseQ,
+    lipCorners: lipCornersQ,
+    lips: lipsQ,
+    jaw: jawQ,
+    chin: chinQ,
+  };
+
+  const asymmetries = {
+    brow: round2(expression.browRaiseLeft - expression.browRaiseRight),
+    eyelids: round2(expression.blinkLeft - expression.blinkRight),
+    cheeks: round2(expression.cheekSquintLeft - expression.cheekSquintRight),
+    lipCorners: round2(expression.lipLiftLeft - expression.lipLiftRight),
+  };
+
+  const weakMuscles: string[] = [];
+  if (browQ < 0.65) weakMuscles.push('brow weak');
+  if (eyelidsQ < 0.65) weakMuscles.push('eyelids occluded');
+  if (cheekLQ < 0.62) weakMuscles.push('left cheek weak');
+  if (cheekRQ < 0.62) weakMuscles.push('right cheek weak');
+  if (lipCornersQ < 0.65) weakMuscles.push('lip corners weak');
+  if (lipsQ < 0.65) weakMuscles.push('lips weak');
+  if (jawQ < 0.65) weakMuscles.push('jaw occluded');
+
+  const overallConfidence = round2(
+    (browQ + eyelidsQ + cheeksQ + noseQ + lipCornersQ + lipsQ + jawQ + chinQ) / 8
+  );
+
+  const summaryLine = `FACE — brow ${browQ.toFixed(2)} · cheeks ${cheeksQ.toFixed(2)} · corners ${lipCornersQ.toFixed(2)} · jaw ${jawQ.toFixed(2)}`;
+
+  return {
+    scores,
+    overallConfidence,
+    asymmetries,
+    weakMuscles,
+    summaryLine,
   };
 }
 
@@ -1910,11 +2017,19 @@ export async function createFaceTracker(
           }
         : null;
 
+      const muscleConfidence = computeFaceMuscleConfidence(
+        landmarks,
+        filteredExpression,
+        extracted.geo?.structure ?? null,
+        lastAvgLuma
+      );
+
       return {
         landmarks,
         avgLuma: lastAvgLuma,
         expression: filteredExpression,
         structure: extracted.geo?.structure ?? null,
+        muscleConfidence,
         features: extracted.features,
         aiPrediction: extracted.aiPrediction,
         rawSample,

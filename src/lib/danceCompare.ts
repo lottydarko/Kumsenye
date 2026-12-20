@@ -490,10 +490,26 @@ function normalize2DPose(
  * All errors are expressed honestly in shoulder-widths (SW).
  * If the renderer wasn't trackable (< 50% detected), returns status: 'render-untrackable'.
  */
+export interface CompareOptions {
+  /** Optional per-frame hand landmarks from MediaPipe Hand Landmarker (21 points per hand). */
+  sourceHands?: ({ left: PoseLandmarkLike[] | null; right: PoseLandmarkLike[] | null } | null)[];
+  renderHands?: ({ left: PoseLandmarkLike[] | null; right: PoseLandmarkLike[] | null } | null)[];
+}
+
+const HAND_COMPARE_INDICES = [
+  { lm: 0, label: 'wrist' },
+  { lm: 4, label: 'thumb_tip' },
+  { lm: 8, label: 'index_tip' },
+  { lm: 12, label: 'middle_tip' },
+  { lm: 16, label: 'ring_tip' },
+  { lm: 20, label: 'pinky_tip' },
+] as const;
+
 export function compareSourceAndRenderTracks(
   sourceLandmarks: (PoseLandmarkLike[] | null)[],
   renderLandmarks: (PoseLandmarkLike[] | null)[],
-  framing: BodyFraming
+  framing: BodyFraming,
+  options?: CompareOptions
 ): CompareReport {
   const total = Math.min(sourceLandmarks.length, renderLandmarks.length);
   const srcDetected = sourceLandmarks.filter((l) => l && l.length >= 33).length;
@@ -514,6 +530,9 @@ export function compareSourceAndRenderTracks(
       worstFrames: [],
       perJoint: [],
       perFrame: [],
+      perFrameJointErrors: {},
+      handPerJoint: [],
+      handPerFrameJointErrors: {},
       computedAt: Date.now(),
     };
   }
@@ -525,6 +544,10 @@ export function compareSourceAndRenderTracks(
   for (const j of activeJoints) jointSums.set(j.lm, { err: 0, bias: 0, n: 0 });
 
   const perFrame: FrameErrorEntry[] = [];
+  const perFrameJointErrors: Record<number, Record<number, number>> = {};
+  const handPerFrameJointErrors: Record<number, Record<string, number>> = {};
+  const handSums = new Map<string, { lm: number; bone: BodyBoneName; err: number; bias: number; n: number }>();
+
   let totalErrSum = 0;
   let totalJointSamples = 0;
 
@@ -539,6 +562,7 @@ export function compareSourceAndRenderTracks(
 
     let frameSum = 0;
     let frameN = 0;
+    const fMap: Record<number, number> = {};
 
     for (const j of activeJoints) {
       const sp = sN.points.get(j.lm);
@@ -546,6 +570,7 @@ export function compareSourceAndRenderTracks(
       if (!sp || !rp) continue;
 
       const d = Math.hypot(sp.x - rp.x, sp.y - rp.y);
+      fMap[j.lm] = d;
       frameSum += d;
       frameN += 1;
       totalErrSum += d;
@@ -564,13 +589,10 @@ export function compareSourceAndRenderTracks(
           const sLen = Math.hypot(svx, svy);
           const rLen = Math.hypot(rvx, rvy);
           if (sLen > 0.08 && rLen > 0.08) {
-            // Compare vertical/horizontal reach relative to neutral rest
             const dot = (svx * rvx + svy * rvy) / (sLen * rLen);
-            // If vectors strongly diverge, compare y displacement from neutral
             if (dot > 0.25) {
               biasDelta = sLen - rLen;
             } else {
-              // When angled differently, positive if source departs further from torso axis than render
               biasDelta = (Math.abs(sp.x) - Math.abs(rp.x)) * 0.65 + (Math.abs(sp.y) - Math.abs(rp.y)) * 0.35;
             }
           }
@@ -583,7 +605,62 @@ export function compareSourceAndRenderTracks(
       acc.n += 1;
     }
 
+    // Optional dedicated hand comparison (wrist + 5 fingertips in same pelvis/shoulder-width-normalized space)
+    const sHand = options?.sourceHands?.[i];
+    const rHand = options?.renderHands?.[i];
+    if (sHand && rHand) {
+      const sShL = sLm[11];
+      const sShR = sLm[12];
+      const rShL = rLm[11];
+      const rShR = rLm[12];
+      const sRootX =
+        rootMode === 'pelvis' && sLm[23] && sLm[24]
+          ? (sLm[23].x + sLm[24].x) * 0.5
+          : (sShL.x + sShR.x) * 0.5;
+      const sRootY =
+        rootMode === 'pelvis' && sLm[23] && sLm[24]
+          ? (sLm[23].y + sLm[24].y) * 0.5
+          : (sShL.y + sShR.y) * 0.5;
+      const rRootX =
+        rootMode === 'pelvis' && rLm[23] && rLm[24]
+          ? (rLm[23].x + rLm[24].x) * 0.5
+          : (rShL.x + rShR.x) * 0.5;
+      const rRootY =
+        rootMode === 'pelvis' && rLm[23] && rLm[24]
+          ? (rLm[23].y + rLm[24].y) * 0.5
+          : (rShL.y + rShR.y) * 0.5;
+
+      const hFrameMap: Record<string, number> = {};
+      for (const side of ['left', 'right'] as const) {
+        const sh = sHand[side];
+        const rh = rHand[side];
+        if (!sh || !rh || sh.length < 21 || rh.length < 21) continue;
+        const boneName: BodyBoneName = side === 'left' ? 'hand_l' : 'hand_r';
+        for (const hj of HAND_COMPARE_INDICES) {
+          const sp = sh[hj.lm];
+          const rp = rh[hj.lm];
+          if (!sp || !rp) continue;
+          const sx = (sp.x - sRootX) / sN.shoulderWidth;
+          const sy = (sp.y - sRootY) / sN.shoulderWidth;
+          const rx = (rp.x - rRootX) / rN.shoulderWidth;
+          const ry = (rp.y - rRootY) / rN.shoulderWidth;
+          const d = Math.hypot(sx - rx, sy - ry);
+          const key = `hand_${side === 'left' ? 'l' : 'r'}_${hj.label}`;
+          hFrameMap[key] = d;
+          const existing = handSums.get(key) ?? { lm: hj.lm, bone: boneName, err: 0, bias: 0, n: 0 };
+          existing.err += d;
+          existing.bias += Math.hypot(sx, sy) - Math.hypot(rx, ry);
+          existing.n += 1;
+          handSums.set(key, existing);
+        }
+      }
+      if (Object.keys(hFrameMap).length > 0) {
+        handPerFrameJointErrors[i] = hFrameMap;
+      }
+    }
+
     if (frameN > 0) {
+      perFrameJointErrors[i] = fMap;
       perFrame.push({
         frameIndex: i,
         timeSec: i / KUMSENYE_FPS,
@@ -606,6 +683,9 @@ export function compareSourceAndRenderTracks(
       worstFrames: [],
       perJoint: [],
       perFrame: [],
+      perFrameJointErrors: {},
+      handPerJoint: [],
+      handPerFrameJointErrors: {},
       computedAt: Date.now(),
     };
   }
@@ -625,7 +705,20 @@ export function compareSourceAndRenderTracks(
     .filter((e) => e.sampleCount > 0)
     .sort((a, b) => b.meanError - a.meanError);
 
-  const worstJoints = perJoint.slice(0, 3);
+  const handPerJoint: JointErrorEntry[] = [...handSums.entries()]
+    .map(([name, acc]) => ({
+      jointName: name,
+      landmarkIndex: acc.lm,
+      boneName: acc.bone,
+      meanError: acc.n > 0 ? acc.err / acc.n : 0,
+      signedScaleBias: acc.n > 0 ? acc.bias / acc.n : 0,
+      sampleCount: acc.n,
+    }))
+    .sort((a, b) => b.meanError - a.meanError);
+
+  const worstJoints = [...perJoint, ...handPerJoint]
+    .sort((a, b) => b.meanError - a.meanError)
+    .slice(0, 3);
   const worstFrames = [...perFrame].sort((a, b) => b.meanError - a.meanError).slice(0, 5);
 
   return {
@@ -641,32 +734,90 @@ export function compareSourceAndRenderTracks(
     worstFrames,
     perJoint,
     perFrame,
+    perFrameJointErrors,
+    handPerJoint,
+    handPerFrameJointErrors,
     computedAt: Date.now(),
   };
 }
 
+export interface GainExclusions {
+  /** Frame indices where twist jitter > 6 deg/frame (excluded from spine/twist steering). */
+  twistLowConfidenceFrames?: Set<number>;
+  /** Map of frameIndex -> landmark indices flagged as occlusion suspected. */
+  occlusionSuspectedMap?: Record<number, number[]>;
+  /** Map of frameIndex -> sides flagged as elbow suspect (> 0.08 SW). */
+  elbowSuspectMap?: Record<number, ('left' | 'right')[]>;
+}
+
+const TWIST_BONES = new Set<BodyBoneName>([
+  'spine_01',
+  'spine_02',
+  'spine_03',
+  'spine_04',
+  'spine_05',
+  'pelvis',
+]);
+
 /**
  * Computes ONE bounded correction pass for per-joint gains (0.5–2.0).
- * Adjusts each tracked bone toward reducing its linked joint error;
- * when a joint has large error but ambiguous signed bias, uses gentle probing
- * scaled by round index so repeated rounds converge cleanly.
+ * Respects Frame Lab exclusions: low-confidence twist frames never steer spine/pelvis,
+ * occlusion-suspected samples and elbow-suspect samples are excluded from joint stats.
+ * Also supports reserved hand gain keys: hand_scale_l/r, finger_curl_l/r.
  */
 export function computeNextGains(
-  currentGains: Partial<Record<BodyBoneName, number>>,
+  currentGains: Partial<Record<BodyBoneName | 'hand_scale_l' | 'hand_scale_r' | 'finger_curl_l' | 'finger_curl_r', number>>,
   bones: readonly BodyBoneName[],
   report: CompareReport,
-  roundNumber: number
-): Partial<Record<BodyBoneName, number>> {
+  roundNumber: number,
+  exclusions?: GainExclusions
+): Partial<Record<BodyBoneName | 'hand_scale_l' | 'hand_scale_r' | 'finger_curl_l' | 'finger_curl_r', number>> {
   const errByLm = new Map<number, JointErrorEntry>();
   for (const je of report.perJoint) {
     errByLm.set(je.landmarkIndex, je);
   }
 
+  // If frame-level error map & exclusions exist, recompute filtered mean error per landmark
+  const filteredErrByLm = new Map<number, number>();
+  if (report.perFrameJointErrors && exclusions) {
+    const sums = new Map<number, { err: number; n: number }>();
+    for (const [fKey, map] of Object.entries(report.perFrameJointErrors)) {
+      const fIdx = Number(fKey);
+      const occ = exclusions.occlusionSuspectedMap?.[fIdx];
+      const occSet = occ ? new Set(occ) : null;
+      const elb = exclusions.elbowSuspectMap?.[fIdx];
+      for (const [lmKey, val] of Object.entries(map)) {
+        const lm = Number(lmKey);
+        if (occSet?.has(lm)) continue;
+        if (elb?.includes('left') && (lm === 13 || lm === 15)) continue;
+        if (elb?.includes('right') && (lm === 14 || lm === 16)) continue;
+        const cur = sums.get(lm) ?? { err: 0, n: 0 };
+        cur.err += val;
+        cur.n += 1;
+        sums.set(lm, cur);
+      }
+    }
+    for (const [lm, acc] of sums.entries()) {
+      if (acc.n > 0) filteredErrByLm.set(lm, acc.err / acc.n);
+    }
+  }
+
+  const totalCompared = Math.max(1, report.comparedFrames);
+  const twistLowRatio = (exclusions?.twistLowConfidenceFrames?.size ?? 0) / totalCompared;
+
   const stepScale = Math.max(0.18, 0.42 / Math.sqrt(Math.max(1, roundNumber)));
-  const next: Partial<Record<BodyBoneName, number>> = {};
+  const next: Partial<
+    Record<BodyBoneName | 'hand_scale_l' | 'hand_scale_r' | 'finger_curl_l' | 'finger_curl_r', number>
+  > = {};
 
   for (const bone of bones) {
     const cur = clamp(currentGains[bone] ?? 1.0, MIN_GAIN, MAX_GAIN);
+    // Low-confidence twist never steers gains on spine/pelvis when majority of segment is noisy
+    if (TWIST_BONES.has(bone) && twistLowRatio > 0.5) {
+      next[bone] = round3(cur);
+      continue;
+    }
+
     const lms = BONE_CHAIN_MAP[bone] ?? [];
     if (lms.length === 0) {
       next[bone] = cur;
@@ -679,7 +830,7 @@ export function computeNextGains(
     for (const lm of lms) {
       const entry = errByLm.get(lm);
       if (!entry) continue;
-      errSum += entry.meanError;
+      errSum += filteredErrByLm.get(lm) ?? entry.meanError;
       biasSum += entry.signedScaleBias;
       count += 1;
     }
@@ -699,12 +850,41 @@ export function computeNextGains(
     if (Math.abs(meanBias) > 0.015) {
       delta = Math.sign(meanBias) * Math.min(0.22, meanErr * stepScale);
     } else {
-      // Gentle alternating probe toward reducing persistent error when bias cancels out
       const dir = roundNumber % 2 === 1 ? -1 : 1;
       delta = dir * Math.min(0.1, meanErr * stepScale * 0.45);
     }
 
     next[bone] = round3(clamp(cur + delta, MIN_GAIN, MAX_GAIN));
+  }
+
+  // Reserved hand gain keys (Section 4e.5): bounded [0.5, 2.0]
+  const handEntries = report.handPerJoint ?? [];
+  for (const side of ['l', 'r'] as const) {
+    const sideHand = handEntries.filter((h) => h.jointName.startsWith(`hand_${side}_`));
+    const scaleKey = side === 'l' ? 'hand_scale_l' : 'hand_scale_r';
+    const curlKey = side === 'l' ? 'finger_curl_l' : 'finger_curl_r';
+    const curScale = clamp(currentGains[scaleKey] ?? 1.0, MIN_GAIN, MAX_GAIN);
+    const curCurl = clamp(currentGains[curlKey] ?? 1.0, MIN_GAIN, MAX_GAIN);
+
+    if (sideHand.length === 0) {
+      next[scaleKey] = round3(curScale);
+      next[curlKey] = round3(curCurl);
+      continue;
+    }
+    const meanHandErr = sideHand.reduce((s, h) => s + h.meanError, 0) / sideHand.length;
+    const meanHandBias = sideHand.reduce((s, h) => s + h.signedScaleBias, 0) / sideHand.length;
+    if (meanHandErr >= 0.04) {
+      const dScale =
+        Math.abs(meanHandBias) > 0.015
+          ? Math.sign(meanHandBias) * Math.min(0.18, meanHandErr * stepScale * 0.7)
+          : 0;
+      const dCurl = (roundNumber % 2 === 1 ? 1 : -1) * Math.min(0.12, meanHandErr * stepScale * 0.35);
+      next[scaleKey] = round3(clamp(curScale + dScale, MIN_GAIN, MAX_GAIN));
+      next[curlKey] = round3(clamp(curCurl + dCurl, MIN_GAIN, MAX_GAIN));
+    } else {
+      next[scaleKey] = round3(curScale);
+      next[curlKey] = round3(curCurl);
+    }
   }
 
   return next;

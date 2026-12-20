@@ -6,8 +6,6 @@ import type {
 } from '../types/danceBrain';
 
 const ARCHIVE_SEARCH_URL = 'https://archive.org/advancedsearch.php';
-const ARCHIVE_METADATA_URL = 'https://archive.org/metadata';
-const ARCHIVE_DOWNLOAD_URL = 'https://archive.org/download';
 
 export const DEFAULT_CRAWL_KEYWORDS = 'dance, aerobics, dance instruction, workout';
 
@@ -242,65 +240,88 @@ export async function searchInternetArchive(
   return results;
 }
 
-interface ArchiveFileEntry {
-  name?: string;
-  format?: string;
-  size?: string | number;
+const SAME_ORIGIN_MEDIA_PROXY = '/api/ia-media?url=';
+const SAME_ORIGIN_META_PROXY = '/api/ia-meta';
+const SAME_ORIGIN_IA_ROUTE = '/api/ia';
+
+function buildIaRoutePath(choice: ArchiveMp4Choice): string | null {
+  if (!choice.identifier || !choice.name) return null;
+  const encodedFile = choice.name
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${SAME_ORIGIN_IA_ROUTE}/${encodeURIComponent(choice.identifier)}/${encodedFile}`;
 }
 
 /**
- * Looks up item metadata on archive.org and selects the smallest adequate MP4
- * (preferring the archive's `.ia.mp4` derivative).
+ * Returns the same-origin HTTP byte-range streaming URL for an Archive.org MP4.
+ * Prefers `/api/ia/<identifier>/<filename>` per the Grab Fix Amendment so no direct
+ * browser fetch to archive.org occurs in the grab path.
+ */
+export function buildArchiveStreamUrl(choice: ArchiveMp4Choice): string {
+  const iaPath = buildIaRoutePath(choice);
+  if (iaPath) return iaPath;
+  return `${SAME_ORIGIN_MEDIA_PROXY}${encodeURIComponent(choice.url)}`;
+}
+
+function formatRelayNetworkError(relayName: string, err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (!raw || /^failed to fetch$/i.test(raw.trim())) {
+    return `${relayName} network error (relay unreachable or blocked)`;
+  }
+  return raw;
+}
+
+async function readBackendError(res: Response, fallback: string): Promise<string> {
+  try {
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (ct.includes('application/json')) {
+      const data = (await res.json()) as { error?: unknown };
+      if (typeof data?.error === 'string' && data.error.trim()) {
+        return data.error.trim();
+      }
+    }
+  } catch {
+    // ignore parse failure and fall back to status text
+  }
+  return fallback;
+}
+
+/**
+ * Looks up item metadata through the Studio backend (`/api/ia-meta/:identifier`) and
+ * selects the smallest adequate MP4 (preferring `<identifier>.ia.mp4` / `.ia.mp4`),
+ * keeping the grab path completely free of direct browser fetches to archive.org.
  */
 export async function pickSmallestAdequateMp4(
   identifier: string,
   signal?: AbortSignal
 ): Promise<ArchiveMp4Choice> {
-  const metaUrl = `${ARCHIVE_METADATA_URL}/${encodeURIComponent(identifier)}`;
-  const res = await fetch(metaUrl, { signal });
-  if (!res.ok) {
-    throw new ArchiveHttpError(
-      `Archive metadata returned HTTP ${res.status} for ${identifier}.`,
-      res.status
+  const metaUrl = `${SAME_ORIGIN_META_PROXY}/${encodeURIComponent(identifier)}`;
+  let res: Response;
+  try {
+    res = await fetch(metaUrl, { signal });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError' || signal?.aborted) throw err;
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Studio backend unreachable at /api/ia-meta/${identifier}${raw ? ` (${raw})` : ''}.`
     );
   }
-  const meta = (await res.json()) as { files?: ArchiveFileEntry[] };
-  const files = meta?.files ?? [];
-
-  const mp4s: ArchiveMp4Choice[] = [];
-  for (const f of files) {
-    const name = typeof f.name === 'string' ? f.name : '';
-    if (!name || !/\.mp4$/i.test(name)) continue;
-    // Skip tiny preview thumbnails or non-video files
-    const sizeBytes = Number(f.size ?? 0) || 0;
-    if (sizeBytes > 0 && sizeBytes < 120_000) continue;
-    const isIaMp4 = /\.ia\.mp4$/i.test(name);
-    const encodedPath = name
-      .split('/')
-      .map((seg) => encodeURIComponent(seg))
-      .join('/');
-    mp4s.push({
-      name,
-      url: `${ARCHIVE_DOWNLOAD_URL}/${encodeURIComponent(identifier)}/${encodedPath}`,
-      sizeBytes,
-      format: String(f.format ?? 'MP4'),
-      isIaMp4,
-    });
+  if (!res.ok) {
+    const detail = await readBackendError(
+      res,
+      `Archive metadata returned HTTP ${res.status} for ${identifier}.`
+    );
+    throw new ArchiveHttpError(detail, res.status);
   }
-
-  if (mp4s.length === 0) {
-    throw new Error('No playable MP4 derivative found in this Archive item.');
+  const data = (await res.json()) as { choice?: ArchiveMp4Choice };
+  if (!data?.choice?.url || !data?.choice?.name) {
+    throw new Error(`No playable MP4 derivative found in Archive item ${identifier}.`);
   }
-
-  // Prefer .ia.mp4 derivatives; within each tier choose smallest adequate file
-  mp4s.sort((a, b) => {
-    if (a.isIaMp4 !== b.isIaMp4) return a.isIaMp4 ? -1 : 1;
-    const sa = a.sizeBytes > 0 ? a.sizeBytes : Number.MAX_SAFE_INTEGER;
-    const sb = b.sizeBytes > 0 ? b.sizeBytes : Number.MAX_SAFE_INTEGER;
-    return sa - sb;
-  });
-
-  return mp4s[0];
+  return {
+    ...data.choice,
+    identifier: data.choice.identifier ?? identifier,
+  };
 }
 
 // Module-level single-download lock so we NEVER parallel-hammer archive.org
@@ -311,8 +332,10 @@ export function isArchiveDownloadActive(): boolean {
 }
 
 /**
- * Streams ONE Archive.org MP4 into a browser Blob with live byte progress.
- * Enforces a hard single-download mutex.
+ * Streams ONE public-domain Archive.org MP4 into a browser Blob with live byte progress.
+ * Routes strictly through this app's backend server (`/api/ia/<identifier>/<filename>`,
+ * falling back to `/api/ia-media?url=...` if identifier is absent) — no direct browser
+ * fetch to archive.org or third-party relays remains in the grab path.
  */
 export async function downloadArchiveMp4Single(
   choice: ArchiveMp4Choice,
@@ -323,14 +346,42 @@ export async function downloadArchiveMp4Single(
     throw new Error('A download is already in progress. Wait or cancel before grabbing another tape.');
   }
   activeDownload = true;
+
+  const targetUrl = buildArchiveStreamUrl(choice);
+  const routeLabel = buildIaRoutePath(choice) ?? '/api/ia-media';
+
   try {
-    const res = await fetch(choice.url, { signal, mode: 'cors' });
-    if (!res.ok) {
-      throw new ArchiveHttpError(`Download failed with HTTP ${res.status}.`, res.status);
+    let res: Response;
+    try {
+      res = await fetch(targetUrl, { signal });
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || signal?.aborted) throw err;
+      const detail = formatRelayNetworkError('Studio backend', err);
+      throw new Error(`Studio backend unreachable at ${routeLabel}: ${detail}.`);
     }
+
+    if (!res.ok) {
+      const msg = await readBackendError(
+        res,
+        `${routeLabel} returned HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}.`
+      );
+      throw new ArchiveHttpError(msg, res.status);
+    }
+
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.includes('text/html') || contentType.includes('application/json')) {
+      throw new ArchiveHttpError(
+        `${routeLabel} returned unexpected ${contentType.split(';')[0]} instead of video bytes.`,
+        502
+      );
+    }
+
     const headerLen = Number(res.headers.get('content-length') ?? 0) || choice.sizeBytes || 0;
     if (!res.body) {
       const blob = await res.blob();
+      if (blob.size === 0) {
+        throw new ArchiveHttpError(`${routeLabel} returned an empty 0-byte body.`, 502);
+      }
       onProgress(blob.size, blob.size);
       return blob;
     }
@@ -347,6 +398,9 @@ export async function downloadArchiveMp4Single(
         loaded += value.byteLength;
         onProgress(loaded, headerLen);
       }
+    }
+    if (loaded === 0) {
+      throw new ArchiveHttpError(`${routeLabel} returned an empty 0-byte stream.`, 502);
     }
     onProgress(loaded, headerLen || loaded);
     return new Blob(chunks as BlobPart[], { type: 'video/mp4' });

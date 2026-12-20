@@ -2,6 +2,9 @@ import { useMemo, useState } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
 import type { CastHead, HeadKind } from '../types/kumsenye';
 import { HeadPortrait } from './HeadPortrait';
+import { FaceCastPanel } from './FaceCastPanel';
+import { FaceLibraryPanel } from './FaceLibraryPanel';
+import { computeCastSegmentMasses, PERSON_ANCHOR_HEIGHT_M } from '../lib/rapierPhysics';
 
 interface HeadsLibraryProps {
   cast: CastHead[];
@@ -184,6 +187,12 @@ export function HeadsLibrary({
                       : 'Queued for conversion'}
                 </span>
               </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#707784]">Rapier anchor</span>
+                <span className="font-mono-tabular text-[#eceef0]">
+                  {PERSON_ANCHOR_HEIGHT_M.toFixed(2)} m · {computeCastSegmentMasses(PERSON_ANCHOR_HEIGHT_M).totalMassKg.toFixed(1)} kg
+                </span>
+              </div>
             </div>
 
             <div className="space-y-1.5 border-t border-white/8 pt-3">
@@ -224,6 +233,10 @@ export function HeadsLibrary({
           </aside>
         )}
       </div>
+      {/* Section 3: Explicit Face Cast Panel */}
+      {activeHead && <FaceCastPanel key={activeHead.id} bodyHead={activeHead} allHeads={cast} />}
+      {/* Section 4: Per-Person Face Fidelity & Bounded Emotion Dial (Amendment 22) */}
+      {activeHead && <FaceLibraryPanel key={`fl-${activeHead.id}`} head={activeHead} />}
     </div>
   );
 }

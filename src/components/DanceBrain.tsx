@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,6 +19,7 @@ import {
 import { BEHAVIOR_CATEGORIES, getBehaviorCategory } from '../data/behaviorCategories';
 import {
   ArchiveHttpError,
+  buildArchiveStreamUrl,
   DEFAULT_CRAWL_KEYWORDS,
   downloadArchiveMp4Single,
   formatBytes,
@@ -26,7 +27,26 @@ import {
   pickSmallestAdequateMp4,
   searchInternetArchive,
 } from '../lib/archiveClient';
-import { convertFramesWithBendRule } from '../lib/bendSolver';
+import {
+  loadDarkoNetOnnxFile,
+  loadDarkoNetSlotState,
+  registerDarkoNetCandidate,
+  runConverterSlot,
+  saveDarkoNetSlotState,
+  scoreDarkoNetOnBenchmark,
+} from '../lib/converterSlot';
+import { runGraftCompetition } from '../lib/graftEngine';
+import { planLongVideoChunks } from '../lib/longVideoChunker';
+import { computePreservationReport } from '../lib/preservationEngine';
+import {
+  analyzePostureAndFloor,
+  FRAME_LAB_THRESHOLDS,
+  runInternalAudit,
+  solveTemporalTrack,
+  validateAndFixElbows,
+} from '../lib/frameLabEngine';
+import { interpretAuditPassedRig } from '../lib/poseBrain';
+import { FrameLabPanel } from './FrameLabPanel';
 import {
   appendTrainingLog,
   clearWorkingSegment,
@@ -38,6 +58,7 @@ import {
   listTrainingLogs,
   loadWorkingSegment,
   saveDanceEntry,
+  saveLongVideoChunk,
   saveSequenceEntry,
   saveWorkingSegment,
 } from '../lib/danceBrainStore';
@@ -55,7 +76,8 @@ import {
 } from '../lib/danceCompare';
 import {
   createPoseTracker,
-  drawPoseFramingOverlay,
+  drawTrackedSkeletonOverlay,
+  encodeCompactLandmarks,
   type MediaPipePoseTracker,
   type PoseLandmarkLike,
   type RigRestSnapshot,
@@ -67,12 +89,24 @@ import {
 } from '../lib/seedKeepAlive';
 import type { BinaryAsset } from '../lib/stageAssetStore';
 import type {
+  AccuracyReport,
   ActionSequenceEntry,
+  ActiveConverterKind,
+  ArchiveMp4Choice,
   ArchiveSearchResult,
+  AuditReport,
   BehaviorCategoryId,
+  CalibrationGainKey,
   CompareReport,
+  DanceLearnStatus,
+  DarkoNetModelMeta,
+  ElbowValidationReport,
+  GraftBenchmarkResult,
   KumsenyeMocapRigFile,
+  PoseBrainInterpretation,
+  PostureAnalysisReport,
   SavedDanceEntry,
+  ScanHudState,
   SeedLogEntry,
   SeedStage,
   SourceTrackFrame,
@@ -89,7 +123,9 @@ import {
   type FaceFrame,
 } from '../types/kumsenye';
 import { BehaviorDatabasePanel } from './BehaviorDatabasePanel';
+import { LibrarySkeletonModal } from './LibrarySkeletonModal';
 import { SeedRunPanel } from './SeedRunPanel';
+import { StreamScanPlayer } from './StreamScanPlayer';
 import { VSplatStage, type VSplatStageApi } from './VSplatStage';
 
 interface DanceBrainProps {
@@ -99,6 +135,7 @@ interface DanceBrainProps {
   onIngestStageFiles: (files: File[]) => Promise<void>;
   onSendDanceToTimeline: (rig: KumsenyeMocapRigFile, score: number | null) => void;
   onNotify: (msg: string) => void;
+  initialJump?: { entryId: string; frameIndex: number; nonce: number } | null;
 }
 
 const NEUTRAL_FACE: FaceFrame = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 };
@@ -122,8 +159,28 @@ function downloadJsonFile(payload: unknown, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
+const SCAN_CHUNK_FRAMES = 12;
+
 function toSlug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'dance';
+}
+
+function isVideoFile(file: File): boolean {
+  if (file.type && file.type.startsWith('video/')) return true;
+  return /\.(mp4|webm|mov|m4v|ogv|mkv|avi)$/i.test(file.name);
+}
+
+function formatVerdictBadge(
+  kept: boolean,
+  lengthSec: number,
+  categoryLabel: string,
+  detectionPct: number,
+  rejectReason?: string
+): string {
+  if (kept) {
+    return `KEPT — ${Math.round(lengthSec)}s ${categoryLabel.toLowerCase()}, ${detectionPct.toFixed(1)}% det`;
+  }
+  return `REJECTED — ${rejectReason ?? `${detectionPct.toFixed(1)}% det < ${MIN_TRACK_DETECTION_PCT}% gate`}`;
 }
 
 function statusDotClass(status: StationStatus): string {
@@ -147,6 +204,7 @@ export function DanceBrain({
   onIngestStageFiles,
   onSendDanceToTimeline,
   onNotify,
+  initialJump,
 }: DanceBrainProps) {
   const vsplatCast = useMemo(() => cast.filter((c) => c.kind === 'vsplat'), [cast]);
   const [activeCastId, setActiveCastId] = useState<string>(
@@ -217,9 +275,26 @@ export function DanceBrain({
   const [bestGains, setBestGains] = useState<Partial<Record<BodyBoneName, number>>>({});
   const [activeDanceId, setActiveDanceId] = useState<string | null>(null);
   const [activeRounds, setActiveRounds] = useState<TrainingRoundLog[]>([]);
-  const [learnedStatus, setLearnedStatus] = useState<'draft' | 'scored' | 'learned'>('draft');
+  const [learnedStatus, setLearnedStatus] = useState<DanceLearnStatus>('draft');
   const [learnedReason, setLearnedReason] = useState<string | null>(null);
   const [trainingBusy, setTrainingBusy] = useState(false);
+
+  // Frame Lab (Section 4), DarkoNet Slot (Section 5), Pose Brain (Section 6)
+  const initialSlot = useMemo(() => loadDarkoNetSlotState(), []);
+  const [activeConverter, setActiveConverter] = useState<ActiveConverterKind>(initialSlot.activeConverter);
+  const [darkoNetModel, setDarkoNetModel] = useState<DarkoNetModelMeta | null>(initialSlot.model);
+  const [postureReport, setPostureReport] = useState<PostureAnalysisReport | null>(null);
+  const [elbowReport, setElbowReport] = useState<ElbowValidationReport | null>(null);
+  const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
+  const [accuracyReport, setAccuracyReport] = useState<AccuracyReport | null>(null);
+  const [poseBrainReport, setPoseBrainReport] = useState<PoseBrainInterpretation | null>(null);
+  const [graftBenchmark, setGraftBenchmark] = useState<GraftBenchmarkResult | null>(null);
+  const [renderLandmarksList, setRenderLandmarksList] = useState<(PoseLandmarkLike[] | null)[]>([]);
+  const [calibrationNote, setCalibrationNote] = useState<string | null>(null);
+  const [autoCalibrating, setAutoCalibrating] = useState(false);
+  const lastBoneDevFramesRef = useRef<Set<number>>(new Set());
+  const lastAccelFramesRef = useRef<Set<number>>(new Set());
+  const lastBoneVarPctRef = useRef<number>(0);
 
   // Library + categories + sequences + logs (persisted rigs/scores/logs only — NO video library)
   const [activeCategory, setActiveCategory] = useState<BehaviorCategoryId>('dance');
@@ -229,10 +304,11 @@ export function DanceBrain({
   const [allLogs, setAllLogs] = useState<TrainingRoundLog[]>([]);
   const poseTrackerRef = useRef<MediaPipePoseTracker | null>(null);
 
-  // Autonomous Seed runner + background keep-alive
+  // Autonomous Seed runner + Local drag-and-drop trainer + background keep-alive
   const [seedCap, setSeedCap] = useState(10);
   const [seedRunning, setSeedRunning] = useState(false);
   const [seedStopping, setSeedStopping] = useState(false);
+  const [activeRunKind, setActiveRunKind] = useState<'seed' | 'local' | null>(null);
   const [seedCategory, setSeedCategory] = useState<BehaviorCategoryId | null>(null);
   const [seedItemTitle, setSeedItemTitle] = useState<string | null>(null);
   const [seedItemId, setSeedItemId] = useState<string | null>(null);
@@ -241,6 +317,15 @@ export function DanceBrain({
   const [seedAttempted, setSeedAttempted] = useState(0);
   const [seedLogs, setSeedLogs] = useState<SeedLogEntry[]>([]);
   const [seedRunSummary, setSeedRunSummary] = useState<string | null>(null);
+  const [scanHud, setScanHud] = useState<ScanHudState | null>(null);
+  const [trackHud, setTrackHud] = useState<ScanHudState | null>(null);
+  const [previewClip, setPreviewClip] = useState<SavedDanceEntry | null>(null);
+  const [localQueue, setLocalQueue] = useState<File[]>([]);
+  const [localTrainCategory, setLocalTrainCategory] = useState<BehaviorCategoryId>('dance');
+  const [localStartSec, setLocalStartSec] = useState(0);
+  const [localLengthSec, setLocalLengthSec] = useState(20);
+  const [grabDragActive, setGrabDragActive] = useState(false);
+  const grabDragDepthRef = useRef(0);
   const [keepAliveStatus, setKeepAliveStatus] = useState<KeepAliveStatus>({
     wakeLockActive: false,
     audioActive: false,
@@ -250,6 +335,8 @@ export function DanceBrain({
   });
   const seedStopRef = useRef(false);
   const keepAliveRef = useRef<SeedKeepAliveManager | null>(null);
+  const seedVideoRef = useRef<HTMLVideoElement | null>(null);
+  const seedOverlayRef = useRef<HTMLCanvasElement | null>(null);
 
   const ensurePoseTracker = useCallback(async (numPoses = 4): Promise<MediaPipePoseTracker> => {
     if (poseTrackerRef.current) return poseTrackerRef.current;
@@ -292,7 +379,7 @@ export function DanceBrain({
       seedStopRef.current = true;
       void keepAliveRef.current?.stop();
       grabAbortRef.current?.abort();
-      if (segUrlRef.current) URL.revokeObjectURL(segUrlRef.current);
+      if (segUrlRef.current?.startsWith('blob:')) URL.revokeObjectURL(segUrlRef.current);
       poseTrackerRef.current?.close();
       poseTrackerRef.current = null;
     };
@@ -477,20 +564,15 @@ export function DanceBrain({
     setActiveStation('grab');
     setGrabError(null);
     setGrabbingId(item.identifier);
-    setGrabProgress({ loaded: 0, total: 0, file: 'Looking up smallest .ia.mp4…' });
+    setGrabProgress({ loaded: 0, total: 0, file: 'Resolving Archive stream…' });
     const ac = new AbortController();
     grabAbortRef.current = ac;
 
     try {
       const choice = await pickSmallestAdequateMp4(item.identifier, ac.signal);
-      setGrabProgress({ loaded: 0, total: choice.sizeBytes, file: choice.name });
-      const blob = await downloadArchiveMp4Single(
-        choice,
-        (loaded, total) => setGrabProgress({ loaded, total, file: choice.name }),
-        ac.signal
-      );
+      const streamUrl = buildArchiveStreamUrl(choice);
 
-      // Clear prior downstream tracks/renders cleanly for the new tape
+      // Clear prior downstream tracks/renders cleanly for the new stream
       setSourceFrames([]);
       setTrackGrade(null);
       setBaseRig(null);
@@ -503,14 +585,13 @@ export function DanceBrain({
       capturedCanvasesRef.current = [];
       setRenderThumbUrls([]);
 
-      if (segmentUrl) URL.revokeObjectURL(segmentUrl);
-      const nextUrl = URL.createObjectURL(blob);
+      if (segmentUrl?.startsWith('blob:')) URL.revokeObjectURL(segmentUrl);
       const meta: WorkingSegmentMeta = {
         identifier: item.identifier,
         title: item.title,
         sourceUrl: item.archiveUrl,
         fileName: choice.name,
-        fileSizeBytes: blob.size,
+        fileSizeBytes: choice.sizeBytes,
         durationSec: item.durationSec ?? 0,
         startSec: 0,
         lengthSec: 20,
@@ -519,16 +600,19 @@ export function DanceBrain({
       setSegmentStartSec(0);
       setSegmentLengthSec(20);
       setSegmentMeta(meta);
-      setSegmentUrl(nextUrl);
-      await saveWorkingSegment(meta, blob);
-      onNotify(`Grabbed ${choice.name} (${formatBytes(blob.size)}) into working storage.`);
+      setSegmentUrl(streamUrl);
+      setTrackHud(null);
+      setGrabProgress({ loaded: 0, total: choice.sizeBytes, file: `${choice.name} (streaming)` });
+      onNotify(`Ready to stream & analyze ${choice.name} (no full download).`);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         setGrabError('Download cancelled.');
       } else {
-        setGrabError(
-          `${err instanceof Error ? err.message : 'Download failed.'} Some Archive mirrors block direct browser downloads — you can also drop a local MP4 below.`
-        );
+        const rawMsg = err instanceof Error ? err.message : 'Relay download failed.';
+        const honestMsg = /^failed to fetch$/i.test(rawMsg.trim())
+          ? 'Archive media relay unreachable (network error).'
+          : rawMsg;
+        setGrabError(`${honestMsg} You can also drop a local MP4 below.`);
       }
     } finally {
       grabAbortRef.current = null;
@@ -540,6 +624,7 @@ export function DanceBrain({
     setGrabError(null);
     setSourceFrames([]);
     setTrackGrade(null);
+    setTrackHud(null);
     setBaseRig(null);
     setActiveRig(null);
     setCompareReport(null);
@@ -550,7 +635,7 @@ export function DanceBrain({
     capturedCanvasesRef.current = [];
     setRenderThumbUrls([]);
 
-    if (segmentUrl) URL.revokeObjectURL(segmentUrl);
+    if (segmentUrl?.startsWith('blob:')) URL.revokeObjectURL(segmentUrl);
     const nextUrl = URL.createObjectURL(file);
     const meta: WorkingSegmentMeta = {
       identifier: `local-${toSlug(file.name)}`,
@@ -575,13 +660,14 @@ export function DanceBrain({
 
   const handleClearSegment = async () => {
     grabAbortRef.current?.abort();
-    if (segmentUrl) URL.revokeObjectURL(segmentUrl);
+    if (segmentUrl?.startsWith('blob:')) URL.revokeObjectURL(segmentUrl);
     setSegmentUrl(null);
     setSegmentMeta(null);
     setGrabProgress(null);
     setGrabError(null);
     setSourceFrames([]);
     setTrackGrade(null);
+    setTrackHud(null);
     setTrackError(null);
     await clearWorkingSegment();
     onNotify('Working video segment discarded from browser storage.');
@@ -642,75 +728,198 @@ export function DanceBrain({
       tracker.resetTargetLock();
       const baseTs = performance.now();
       const out: SourceTrackFrame[] = [];
+      let detectedSoFar = 0;
+
+      setTrackHud({
+        title: segmentMeta.title,
+        identifier: segmentMeta.identifier,
+        status: 'tracking',
+        currentTimeSec: safeStart,
+        frameIndex: 0,
+        totalFrames,
+        pctScanned: 0,
+        detectionPct: 0,
+        detectedFrames: 0,
+        scannedFrames: 0,
+        statusMessage: 'Scanning frame chunks (12f)…',
+        verdictBadge: null,
+        errorMessage: null,
+      });
 
       video.pause();
       for (let i = 0; i < totalFrames; i += 1) {
         if (trackCancelRef.current) break;
-        const targetSec = safeStart + i / KUMSENYE_FPS;
-        await new Promise<void>((resolve) => {
-          const onSeeked = () => {
-            video.removeEventListener('seeked', onSeeked);
-            resolve();
-          };
-          video.addEventListener('seeked', onSeeked);
-          video.currentTime = Math.min(dur - 0.01, targetSec);
-        });
-
-        const pose = tracker.detectVideoFrame(video, baseTs + i * (1000 / KUMSENYE_FPS), null, false);
-        const lms = pose.landmarks && pose.landmarks.length >= 33 ? pose.landmarks : null;
-        const wlms = pose.worldLandmarks && pose.worldLandmarks.length >= 33 ? pose.worldLandmarks : null;
-        let visMean = 0;
-        if (lms) {
-          for (const p of lms) visMean += p.visibility ?? 0;
-          visMean /= lms.length;
+        const targetSec = Math.min(Math.max(0, dur - 0.01), safeStart + i / KUMSENYE_FPS);
+        const alreadyAtTarget =
+          i === 0 && video.readyState >= 2 && Math.abs(video.currentTime - targetSec) < 0.005;
+        if (!alreadyAtTarget) {
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              video.removeEventListener('seeked', onSeeked);
+              video.removeEventListener('loadeddata', finish);
+              resolve();
+            };
+            const timer = window.setTimeout(finish, 4000);
+            const onSeeked = () => {
+              if (video.readyState >= 2) finish();
+              else video.addEventListener('loadeddata', finish, { once: true });
+            };
+            video.addEventListener('seeked', onSeeked);
+            video.currentTime = targetSec;
+          });
         }
 
-        out.push({
-          frameIndex: i,
-          timeSec: i / KUMSENYE_FPS,
-          detected: Boolean(lms && wlms && pose.framing !== 'none'),
-          peopleCount: pose.peopleCount ?? 0,
-          framing: pose.framing,
-          meanVisibility: visMean,
-          legVisibility: pose.legVisibility,
-          landmarks: lms,
-          worldLandmarks: wlms,
-        });
-
-        // Draw live overlay preview
         const ov = segmentOverlayRef.current;
-        if (ov && video.videoWidth > 0 && video.videoHeight > 0) {
-          if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
-            ov.width = video.videoWidth;
-            ov.height = video.videoHeight;
+        if (video.readyState < 2) {
+          out.push({
+            frameIndex: i,
+            timeSec: i / KUMSENYE_FPS,
+            detected: false,
+            peopleCount: 0,
+            framing: 'none',
+            meanVisibility: 0,
+            legVisibility: 0,
+            landmarks: null,
+            worldLandmarks: null,
+          });
+          if (ov) {
+            const ctx = ov.getContext('2d');
+            ctx?.clearRect(0, 0, ov.width, ov.height);
           }
-          const ctx = ov.getContext('2d');
-          if (ctx) {
-            ctx.clearRect(0, 0, ov.width, ov.height);
-            drawPoseFramingOverlay(ctx, ov.width, ov.height, pose, false);
+        } else {
+          const pose = tracker.detectVideoFrame(video, baseTs + i * (1000 / KUMSENYE_FPS), null, false);
+          const lms = pose.landmarks && pose.landmarks.length >= 33 ? pose.landmarks : null;
+          const wlms = pose.worldLandmarks && pose.worldLandmarks.length >= 33 ? pose.worldLandmarks : null;
+          const isDet = Boolean(lms && wlms && pose.framing !== 'none');
+          if (isDet) detectedSoFar += 1;
+          let visMean = 0;
+          if (lms) {
+            for (const p of lms) visMean += p.visibility ?? 0;
+            visMean /= lms.length;
+          }
+
+          out.push({
+            frameIndex: i,
+            timeSec: i / KUMSENYE_FPS,
+            detected: isDet,
+            peopleCount: pose.peopleCount ?? 0,
+            framing: pose.framing,
+            meanVisibility: visMean,
+            legVisibility: pose.legVisibility,
+            landmarks: lms,
+            worldLandmarks: wlms,
+          });
+
+          // Honest skeleton overlay: draws actual 33 landmarks when detected, clears when absent
+          if (ov && video.videoWidth > 0 && video.videoHeight > 0) {
+            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+              ov.width = video.videoWidth;
+              ov.height = video.videoHeight;
+            }
+            const ctx = ov.getContext('2d');
+            if (ctx) {
+              drawTrackedSkeletonOverlay(ctx, ov.width, ov.height, lms, pose.framing, false);
+            }
           }
         }
 
-        if (i % 4 === 0 || i === totalFrames - 1) {
-          setTrackProgress({ cur: i + 1, total: totalFrames });
+        const scanned = i + 1;
+        if (scanned % SCAN_CHUNK_FRAMES === 0 || scanned === totalFrames || scanned === 1) {
+          setTrackProgress({ cur: scanned, total: totalFrames });
+          setTrackHud({
+            title: segmentMeta.title,
+            identifier: segmentMeta.identifier,
+            status: 'tracking',
+            currentTimeSec: targetSec,
+            frameIndex: scanned,
+            totalFrames,
+            pctScanned: (scanned / totalFrames) * 100,
+            detectionPct: (detectedSoFar / scanned) * 100,
+            detectedFrames: detectedSoFar,
+            scannedFrames: scanned,
+            statusMessage: `TRACKING · chunk ${Math.ceil(scanned / SCAN_CHUNK_FRAMES)} / ${Math.ceil(totalFrames / SCAN_CHUNK_FRAMES)}`,
+            verdictBadge: null,
+            errorMessage: null,
+          });
+          await yieldToEventLoop(0);
         }
       }
 
       if (trackCancelRef.current) {
         setTrackError('Tracking cancelled.');
+        setTrackHud((prev) =>
+          prev
+            ? { ...prev, status: 'rejected', statusMessage: 'Cancelled by user', verdictBadge: 'CANCELLED' }
+            : prev
+        );
         return;
+      }
+
+      // §13 Long-Video Mode: plan & persist 20s overlapping chunks when >20s
+      if (safeLen > 20 && out.length > 480) {
+        const chunkPlans = planLongVideoChunks(safeLen);
+        const detPct = (out.filter((f) => f.detected).length / Math.max(1, out.length)) * 100;
+        void Promise.all(
+          chunkPlans.map((ch) =>
+            saveLongVideoChunk({
+              clipId: updatedMeta.identifier,
+              chunkIndex: ch.chunkIndex,
+              totalChunks: chunkPlans.length,
+              startFrame: ch.startFrame,
+              endFrame: ch.endFrame,
+              overlapFrames: ch.overlapFrames,
+              detectionPct: detPct,
+              frames: [],
+              createdAt: Date.now(),
+            })
+          )
+        );
       }
 
       const grade = gradeSourceTrack(out);
       setSourceFrames(out);
       setTrackGrade(grade);
+      const badge = formatVerdictBadge(
+        grade.accepted,
+        safeLen,
+        getBehaviorCategory(activeCategory).shortLabel,
+        grade.detectionPct,
+        grade.rejectReason ?? undefined
+      );
+      setTrackHud({
+        title: segmentMeta.title,
+        identifier: segmentMeta.identifier,
+        status: grade.accepted ? 'kept' : 'rejected',
+        currentTimeSec: safeStart + safeLen,
+        frameIndex: out.length,
+        totalFrames,
+        pctScanned: 100,
+        detectionPct: grade.detectionPct,
+        detectedFrames: grade.detectedFrames,
+        scannedFrames: out.length,
+        statusMessage: grade.accepted
+          ? `${grade.framing.toUpperCase()} · ready to convert`
+          : (grade.rejectReason ?? 'Below 80% detection gate'),
+        verdictBadge: badge,
+        errorMessage: null,
+      });
       if (grade.accepted) {
         onNotify(`Track accepted: ${grade.detectionPct.toFixed(1)}% detected (${grade.framing}).`);
       } else {
         onNotify(grade.rejectReason ?? 'Track rejected below 80% detection.');
       }
     } catch (err) {
-      setTrackError(err instanceof Error ? err.message : 'Pose Landmarker tracking failed.');
+      const msg = err instanceof Error ? err.message : 'Pose Landmarker tracking failed.';
+      setTrackError(msg);
+      setTrackHud((prev) =>
+        prev
+          ? { ...prev, status: 'error', statusMessage: msg, errorMessage: msg }
+          : null
+      );
     } finally {
       setTracking(false);
       setTrackProgress(null);
@@ -734,15 +943,26 @@ export function DanceBrain({
 
     const isWaistUpSource = trackGrade.framing !== 'full';
 
-    // THE BEND RULE: fixed bind-pose 1-axis hinges [0°,150°], separated ball swing+twist,
-    // 10/15/20/25/30% spine distribution, and automatic axis-flip self-check before export.
-    const bendRes = convertFramesWithBendRule(sourceFrames, rest, trackGrade.framing);
+    // Section 4f.2 — Offline temporal solver (bidirectional + Savitzky-Golay 5/2 + vel/acc caps)
+    const solved = solveTemporalTrack(sourceFrames);
+    lastAccelFramesRef.current = solved.accelFlagFrames;
+
+    // Section 5 — Converter Slot (Bend Rule default + mandatory biomechanical projection f.4)
+    const convRes = runConverterSlot(
+      activeConverter,
+      solved.frames,
+      rest,
+      trackGrade.framing,
+      darkoNetModel
+    );
+    lastBoneDevFramesRef.current = convRes.boneDevFlagFrames;
+    lastBoneVarPctRef.current = convRes.boneLengthVariancePct;
 
     // THE HIPS RULE: fuse IMAGE-landmark hip midpoint + torso-scale depth (5-frame smoothed)
     // into absolute pelvis positions (`__pelvisT` = bindPos + path - path[start]).
-    const pelvisPath = computeFusedPelvisPath(sourceFrames, rest, trackGrade.framing);
+    const pelvisPath = computeFusedPelvisPath(solved.frames, rest, trackGrade.framing);
 
-    const frames = bendRes.frames.map((bf, idx) => {
+    const rawFrames = convRes.frames.map((bf, idx) => {
       const body = { ...bf.body };
       if (isWaistUpSource) {
         delete body.pelvis;
@@ -761,11 +981,15 @@ export function DanceBrain({
       };
     });
 
-    const bones = collectPresentBones(frames);
+    // Section 4g — Arm Bend Fix (FK check, shoulder-ref triangle flip > 20%, hyperext >= 175° -> <= 5°)
+    const elbowRes = validateAndFixElbows(rawFrames, solved.frames, rest, null);
+    setElbowReport(elbowRes.elbowCheck);
+
+    const bones = collectPresentBones(elbowRes.frames);
     const gains = buildDefaultGains(bones);
     const danceName = buildCleanDanceName(segmentMeta.title, segmentMeta.startSec, segmentMeta.lengthSec);
 
-    const rig: KumsenyeMocapRigFile = {
+    const preAuditRig: KumsenyeMocapRigFile = {
       app: 'kumsenye-mocap',
       version: 1,
       fps: 24,
@@ -783,22 +1007,65 @@ export function DanceBrain({
         pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
         peakPelvisDisplacementMeters: pelvisPath.peakDisplacementMeters,
         pelvisPathBroken: pelvisPath.pelvisPathBroken,
-        bendCheck: bendRes.bendCheck,
+        bendCheck: convRes.bendCheck,
       },
       bones,
       gains,
-      frames,
+      frames: elbowRes.frames,
     };
 
+    // Section 4b + 4f.3 — Posture, twist jitter, occlusion & floor/foot-skate analysis
+    const posture = analyzePostureAndFloor(
+      solved.frames,
+      preAuditRig,
+      null,
+      elbowRes.elbowCheck,
+      convRes.boneLengthVariancePct
+    );
+    setPostureReport(posture);
+
+    // Section 4h — Mandatory Internal Audit (runs before Perform; uses Pose Brain predictor ONLY for clip-tail gaps)
+    const audited = runInternalAudit(
+      preAuditRig,
+      solved.frames,
+      posture,
+      elbowRes.elbowCheck,
+      convRes.boneDevFlagFrames,
+      solved.accelFlagFrames
+    );
+    setAuditReport(audited.audit);
+
+    // Section 6 — Pose Brain Interpretation Pass (runs strictly on audit-passed rig)
+    const interpretation = interpretAuditPassedRig(
+      audited.rig,
+      audited.audit,
+      audited.predictedTailFrames,
+      posture.facing?.turns
+    );
+    setPoseBrainReport(interpretation);
+
+    setAccuracyReport({
+      overallErrorSw: null,
+      footSkateSw: posture.footSkateSw,
+      floorPenetrationSw: posture.floorPenetrationSw,
+      boneLengthVariancePct: posture.boneLengthVariancePct,
+      contestedFramePct: posture.contestedFramePct,
+      auditSummary: audited.audit.summary,
+      handsStatus: posture.handsNote,
+    });
+
+    const rig = audited.rig;
     setBaseRig(rig);
     setActiveRig(rig);
     setActiveGains(gains);
     setBestGains(gains);
     setBestScore(null);
     setCompareReport(null);
+    setRenderLandmarksList([]);
+    setCalibrationNote(null);
     setActiveRounds([]);
-    setLearnedStatus('draft');
-    setLearnedReason(null);
+    setLearnedStatus(audited.audit.exceedsTenPctGate ? 'reference-only' : 'draft');
+    setLearnedReason(audited.audit.exceedsTenPctGate ? audited.audit.summary : null);
     setActiveDanceId(`dance-${Date.now().toString(36)}`);
     setPlayFrameIdx(0);
     if (pelvisPath.pelvisPathBroken) {
@@ -878,19 +1145,23 @@ export function DanceBrain({
         await new Promise((r) => requestAnimationFrame(() => r(undefined)));
       }
     }
+    setRenderLandmarksList(renderLms);
     return compareSourceAndRenderTracks(
       sourceFrames.map((f) => f.landmarks),
       renderLms,
-      framing
+      framing,
+      {
+        sourceHands: sourceFrames.map((f) => f.hands ?? null),
+      }
     );
   };
 
   const persistDanceState = async (params: {
     id: string;
     rig: KumsenyeMocapRigFile;
-    gains: Partial<Record<BodyBoneName, number>>;
+    gains: Partial<Record<CalibrationGainKey, number>>;
     score: number | null;
-    status: 'draft' | 'scored' | 'learned';
+    status: DanceLearnStatus;
     reason: string | null;
     rounds: TrainingRoundLog[];
   }) => {
@@ -907,15 +1178,36 @@ export function DanceBrain({
       pelvisTravelMeters: params.rig.source.pelvisTravelMeters ?? 0,
       pelvisPathBroken: Boolean(params.rig.source.pelvisPathBroken),
       bendCheck: params.rig.source.bendCheck,
+      elbowCheck: elbowReport ?? undefined,
+      audit: auditReport ?? undefined,
+      facing: postureReport?.facing,
+      accuracy: accuracyReport
+        ? { ...accuracyReport, overallErrorSw: params.score }
+        : undefined,
+      poseBrain: poseBrainReport ?? undefined,
+      converterUsed: activeConverter === 'darkonet' && darkoNetModel?.beatsBaseline ? 'darkonet' : 'bend-rule',
+      converterModelVersion:
+        activeConverter === 'darkonet' && darkoNetModel?.beatsBaseline ? darkoNetModel.version : undefined,
       bestScore: params.score,
       status: params.status,
       learnedReason: params.reason,
       gains: params.gains,
       rig: params.rig,
       rounds: params.rounds,
+      graftBenchmark: graftBenchmark ?? undefined,
+      previewLandmarks:
+        sourceFrames.length > 0
+          ? sourceFrames.map((f) => encodeCompactLandmarks(f.landmarks))
+          : library.find((d) => d.id === params.id)?.previewLandmarks,
       createdAt: library.find((d) => d.id === params.id)?.createdAt ?? Date.now(),
       updatedAt: Date.now(),
     };
+    entry.preservation = computePreservationReport({
+      rigFrames: entry.rig.frames,
+      sourceFrames,
+      movementErrorSw: entry.bestScore,
+      category: entry.category,
+    });
     await saveDanceEntry(entry);
     setLibrary(await listSavedDances());
   };
@@ -1106,22 +1398,183 @@ export function DanceBrain({
     }
   };
 
+  // --- Section 4c: Multi-round Auto-Calibration Loop ---
+  // Keep new gains ONLY if overallError improves >= 0.5%; stop if < 1% improvement or after 6 rounds.
+  // Reference-only rule: never improved OR final > 0.12 SW OR audit unrecoverable > 10%.
+  const handleRunAutoCalibrate = async () => {
+    if (!baseRig || !compareReport || compareReport.status !== 'ok' || compareReport.overallError === null) {
+      setCompareError('Run a trackable baseline compare first.');
+      return;
+    }
+    setCompareError(null);
+    setAutoCalibrating(true);
+    setTrainingBusy(true);
+
+    let curGains: Partial<Record<CalibrationGainKey, number>> = { ...bestGains };
+    let curScore = bestScore ?? compareReport.overallError;
+    let curReport = compareReport;
+    let curRig = activeRig ?? baseRig;
+    let everImproved = false;
+    const newRounds: TrainingRoundLog[] = [...activeRounds];
+    const id = activeDanceId ?? `dance-${Date.now().toString(36)}`;
+    setActiveDanceId(id);
+
+    try {
+      const exclusions = {
+        twistLowConfidenceFrames: new Set(postureReport?.twistLowConfidenceFrames ?? []),
+        occlusionSuspectedMap: postureReport?.occlusionSuspectedMap ?? {},
+        elbowSuspectMap: elbowReport?.suspectFrameMap ?? {},
+      };
+
+      for (let r = 1; r <= FRAME_LAB_THRESHOLDS.CAL_MAX_ROUNDS; r += 1) {
+        const roundNum = newRounds.length + 1;
+        setCalibrationNote(`Auto-calibrating round ${r} / ${FRAME_LAB_THRESHOLDS.CAL_MAX_ROUNDS}…`);
+        const candidateGains = computeNextGains(curGains, baseRig.bones, curReport, roundNum, exclusions);
+        const candidateRig = applyGainsToMocapRig(baseRig, candidateGains as Partial<Record<BodyBoneName, number>>);
+
+        setRenderingFrames(true);
+        const canvases = await renderRigFramesToCanvases(candidateRig);
+        setRenderingFrames(false);
+        setRenderProgress(null);
+
+        setComparing(true);
+        const afterReport = await compareCanvasesAgainstSource(canvases, baseRig.source.framing);
+        setComparing(false);
+        setCompareProgress(null);
+
+        if (afterReport.status !== 'ok' || afterReport.overallError === null) {
+          setCalibrationNote(`Round ${r} halted: render untrackable.`);
+          break;
+        }
+
+        const scoreAfter = afterReport.overallError;
+        const relImprove = curScore > 0 ? (curScore - scoreAfter) / curScore : 0;
+        const kept = relImprove >= FRAME_LAB_THRESHOLDS.CAL_KEEP_MIN_IMPROVE_RATIO;
+        const isRegression = scoreAfter > curScore + 0.0005;
+
+        const logEntry: TrainingRoundLog = {
+          round: roundNum,
+          timestamp: Date.now(),
+          danceName: baseRig.name,
+          sourceTitle: baseRig.source.title,
+          castId: activeCastId,
+          scoreBefore: curScore,
+          scoreAfter,
+          delta: scoreAfter - curScore,
+          kept,
+          isRegression,
+          note: kept
+            ? `Auto-cal R${r}: improved ${(relImprove * 100).toFixed(2)}% (${curScore.toFixed(3)} → ${scoreAfter.toFixed(3)} SW) — kept.`
+            : isRegression
+              ? `Auto-cal R${r}: REGRESSION (+${(scoreAfter - curScore).toFixed(3)} SW) — rejected & stopped.`
+              : `Auto-cal R${r}: improved ${(relImprove * 100).toFixed(2)}% (< 0.5% keep gate) — rejected & stopped.`,
+          gains: candidateGains,
+          worstJoints: afterReport.worstJoints.map((j) => ({
+            jointName: j.jointName,
+            meanError: j.meanError,
+          })),
+        };
+        newRounds.push(logEntry);
+        await appendTrainingLog(logEntry);
+
+        if (!kept) {
+          break;
+        }
+        everImproved = true;
+        curGains = candidateGains;
+        curScore = scoreAfter;
+        curReport = afterReport;
+        curRig = candidateRig;
+
+        if (relImprove < FRAME_LAB_THRESHOLDS.CAL_STOP_IMPROVE_RATIO) {
+          break;
+        }
+      }
+
+      setActiveRounds(newRounds);
+      setAllLogs(await listTrainingLogs());
+      setActiveGains(curGains as Partial<Record<BodyBoneName, number>>);
+      setBestGains(curGains as Partial<Record<BodyBoneName, number>>);
+      setActiveRig(curRig);
+      setBestScore(curScore);
+      setCompareReport(curReport);
+
+      const exceedsAudit = Boolean(auditReport?.exceedsTenPctGate);
+      const isRefOnly =
+        !everImproved ||
+        curScore > FRAME_LAB_THRESHOLDS.REFERENCE_ONLY_MAX_SW ||
+        exceedsAudit;
+
+      const finalStatus: DanceLearnStatus = isRefOnly ? 'reference-only' : 'learned';
+      const finalReason = exceedsAudit
+        ? `Reference-only: ${auditReport?.unrecoverablePct}% unrecoverable frames (> 10% audit gate).`
+        : !everImproved
+          ? `Reference-only at ${curScore.toFixed(3)} SW — no calibration round improved ≥ 0.5%.`
+          : curScore > FRAME_LAB_THRESHOLDS.REFERENCE_ONLY_MAX_SW
+            ? `Reference-only at ${curScore.toFixed(3)} SW (> 0.12 SW learned gate).`
+            : `Learned at ${curScore.toFixed(3)} SW after ${newRounds.length} logged rounds.`;
+
+      setLearnedStatus(finalStatus);
+      setLearnedReason(finalReason);
+      setCalibrationNote(finalReason);
+      await persistDanceState({
+        id,
+        rig: curRig,
+        gains: curGains,
+        score: curScore,
+        status: finalStatus,
+        reason: finalReason,
+        rounds: newRounds,
+      });
+      onNotify(finalReason);
+    } catch (err) {
+      setCompareError(err instanceof Error ? err.message : 'Auto-calibration failed.');
+    } finally {
+      setAutoCalibrating(false);
+      setTrainingBusy(false);
+      setRenderingFrames(false);
+      setComparing(false);
+      setRenderProgress(null);
+      setCompareProgress(null);
+    }
+  };
+
   const handleLoadLibraryDance = (entry: SavedDanceEntry) => {
     setBaseRig(entry.rig);
     setActiveRig(entry.rig);
-    setActiveGains(entry.gains);
-    setBestGains(entry.gains);
+    setActiveGains(entry.gains as Partial<Record<BodyBoneName, number>>);
+    setBestGains(entry.gains as Partial<Record<BodyBoneName, number>>);
     setBestScore(entry.bestScore);
     setActiveDanceId(entry.id);
     setActiveRounds(entry.rounds);
     setLearnedStatus(entry.status);
     setLearnedReason(entry.learnedReason);
+    setElbowReport(entry.elbowCheck ?? null);
+    setAuditReport(entry.audit ?? null);
+    setAccuracyReport(entry.accuracy ?? null);
+    setPoseBrainReport(entry.poseBrain ?? null);
     if (vsplatCast.some((c) => c.id === entry.castId)) setActiveCastId(entry.castId);
     setPlayFrameIdx(0);
     setIsPlayingDance(true);
     setActiveStation('render');
     onNotify(`Loaded "${entry.name}" (${entry.bestScore !== null ? `${entry.bestScore.toFixed(3)} SW` : 'unscored'}).`);
   };
+
+  // Honor jump requests coming from the top-level Brain Panel worst-frame chart
+  const lastJumpNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!initialJump || initialJump.nonce === lastJumpNonceRef.current || library.length === 0) {
+      return;
+    }
+    const target = library.find((d) => d.id === initialJump.entryId);
+    if (!target) return;
+    lastJumpNonceRef.current = initialJump.nonce;
+    handleLoadLibraryDance(target);
+    setPlayFrameIdx(Math.max(0, Math.min(target.rig.frames.length - 1, initialJump.frameIndex)));
+    setIsPlayingDance(false);
+    setActiveStation('compare');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialJump, library]);
 
   const handleDeleteLibraryDance = async (id: string) => {
     await deleteDanceEntry(id);
@@ -1151,31 +1604,75 @@ export function DanceBrain({
     }
   };
 
-  const trackBlobOffscreen = async (
-    blob: Blob,
+  const trackStreamOffscreen = async (
+    streamUrl: string,
     startSec: number,
     lengthSec: number,
-    tracker: MediaPipePoseTracker
+    tracker: MediaPipePoseTracker,
+    options?: {
+      keepStreamUrlAlive?: boolean;
+      isLocalUpload?: boolean;
+      title?: string;
+      identifier?: string;
+      archiveChoice?: ArchiveMp4Choice;
+    }
   ): Promise<{ frames: SourceTrackFrame[]; durationSec: number; startSec: number; lengthSec: number }> => {
-    const url = URL.createObjectURL(blob);
-    const video = document.createElement('video');
+    const isLocal = Boolean(options?.isLocalUpload || streamUrl.startsWith('blob:'));
+    const title = options?.title ?? 'Video scan';
+    const identifier = options?.identifier ?? 'stream';
+    const mounted = seedVideoRef.current;
+    const video = mounted ?? document.createElement('video');
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
-    video.src = url;
-    try {
+
+    let activeUrl = streamUrl;
+    let ownsFallbackBlob = false;
+    let usingFallback = false;
+
+    const openVideoUrl = async (url: string, label: string): Promise<void> => {
+      video.src = url;
+      setScanHud({
+        title,
+        identifier,
+        status: usingFallback ? 'fallback' : 'streaming',
+        currentTimeSec: startSec,
+        frameIndex: 0,
+        totalFrames: Math.max(2, Math.floor(lengthSec * KUMSENYE_FPS)),
+        pctScanned: 0,
+        detectionPct: 0,
+        detectedFrames: 0,
+        scannedFrames: 0,
+        statusMessage: label,
+        verdictBadge: null,
+        errorMessage: null,
+      });
+
       await new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           cleanup();
-          reject(new Error('Timed out loading video metadata.'));
-        }, 15_000);
+          reject(
+            new Error(
+              isLocal && !usingFallback
+                ? 'Timed out reading dropped video metadata.'
+                : 'Timed out opening Archive video stream metadata.'
+            )
+          );
+        }, 25_000);
         const onMeta = () => {
           cleanup();
           resolve();
         };
         const onErr = () => {
           cleanup();
-          reject(new Error('Browser could not decode this MP4 video.'));
+          const code = video.error?.code;
+          reject(
+            new Error(
+              isLocal && !usingFallback
+                ? `Browser could not decode this local video (media error${code ? ` ${code}` : ''}). Try H.264 MP4 or WebM.`
+                : `Stream failed (${code ? `media error ${code}` : 'network/decode error'}).`
+            )
+          );
         };
         const cleanup = () => {
           window.clearTimeout(timer);
@@ -1185,6 +1682,75 @@ export function DanceBrain({
         video.addEventListener('loadedmetadata', onMeta);
         video.addEventListener('error', onErr);
       });
+    };
+
+    try {
+      try {
+        await openVideoUrl(
+          activeUrl,
+          isLocal ? `Opening local video…` : `STREAMING · connecting to ${options?.archiveChoice?.name ?? 'Archive.org'}`
+        );
+      } catch (streamErr) {
+        const errMsg = streamErr instanceof Error ? streamErr.message : 'Stream could not start.';
+        // Show actual relay/stream error immediately on the player — never silent/blank
+        setScanHud({
+          title,
+          identifier,
+          status: options?.archiveChoice ? 'fallback' : 'error',
+          currentTimeSec: startSec,
+          frameIndex: 0,
+          totalFrames: Math.max(2, Math.floor(lengthSec * KUMSENYE_FPS)),
+          pctScanned: 0,
+          detectionPct: 0,
+          detectedFrames: 0,
+          scannedFrames: 0,
+          statusMessage: options?.archiveChoice
+            ? 'Direct stream failed — downloading fallback file…'
+            : errMsg,
+          verdictBadge: null,
+          errorMessage: errMsg,
+        });
+
+        if (!options?.archiveChoice || seedStopRef.current) {
+          throw streamErr;
+        }
+
+        // Fall back to §0 single-download mutex blob URL as soon as it lands
+        const fallbackBlob = await downloadArchiveMp4Single(
+          options.archiveChoice,
+          (loaded, total) => {
+            setScanHud((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status: 'fallback',
+                    statusMessage: `FALLBACK DOWNLOAD · ${formatBytes(loaded)}${total > 0 ? ` / ${formatBytes(total)}` : ''}`,
+                    errorMessage: errMsg,
+                  }
+                : prev
+            );
+          }
+        );
+        activeUrl = URL.createObjectURL(fallbackBlob);
+        ownsFallbackBlob = true;
+        usingFallback = true;
+        await openVideoUrl(activeUrl, `FALLBACK BLOB · loaded ${formatBytes(fallbackBlob.size)}, scanning…`);
+      }
+
+      if (video.readyState < 2) {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => {
+            video.removeEventListener('loadeddata', onData);
+            resolve();
+          }, 5000);
+          const onData = () => {
+            window.clearTimeout(timer);
+            video.removeEventListener('loadeddata', onData);
+            resolve();
+          };
+          video.addEventListener('loadeddata', onData, { once: true });
+        });
+      }
 
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : lengthSec;
       const safeStart = Math.max(0, Math.min(Math.max(0, dur - 0.5), startSec));
@@ -1192,55 +1758,130 @@ export function DanceBrain({
       const totalFrames = Math.max(2, Math.floor(safeLen * KUMSENYE_FPS));
       const out: SourceTrackFrame[] = [];
       const baseTs = performance.now();
+      let detectedSoFar = 0;
       tracker.resetTargetLock();
 
       for (let i = 0; i < totalFrames; i += 1) {
-        const targetSec = safeStart + i / KUMSENYE_FPS;
-        await new Promise<void>((resolve) => {
-          const t = window.setTimeout(() => {
-            video.removeEventListener('seeked', onSeeked);
-            resolve();
-          }, 2500);
-          const onSeeked = () => {
-            window.clearTimeout(t);
-            video.removeEventListener('seeked', onSeeked);
-            resolve();
-          };
-          video.addEventListener('seeked', onSeeked);
-          video.currentTime = Math.min(dur - 0.01, targetSec);
-        });
+        if (seedStopRef.current) break;
+        const targetSec = Math.min(Math.max(0, dur - 0.01), safeStart + i / KUMSENYE_FPS);
+        const alreadyAtTarget =
+          i === 0 && video.readyState >= 2 && Math.abs(video.currentTime - targetSec) < 0.005;
 
-        const pose = tracker.detectVideoFrame(video, baseTs + i * (1000 / KUMSENYE_FPS), null, false);
-        const lms = pose.landmarks && pose.landmarks.length >= 33 ? pose.landmarks : null;
-        const wlms = pose.worldLandmarks && pose.worldLandmarks.length >= 33 ? pose.worldLandmarks : null;
-        let visMean = 0;
-        if (lms) {
-          for (const p of lms) visMean += p.visibility ?? 0;
-          visMean /= lms.length;
+        if (!alreadyAtTarget) {
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(t);
+              video.removeEventListener('seeked', onSeeked);
+              video.removeEventListener('loadeddata', onData);
+              resolve();
+            };
+            const t = window.setTimeout(finish, 4000);
+            const onData = () => finish();
+            const onSeeked = () => {
+              if (video.readyState >= 2) finish();
+              else video.addEventListener('loadeddata', onData, { once: true });
+            };
+            video.addEventListener('seeked', onSeeked);
+            video.currentTime = targetSec;
+          });
         }
-        out.push({
-          frameIndex: i,
-          timeSec: i / KUMSENYE_FPS,
-          detected: Boolean(lms && wlms && pose.framing !== 'none'),
-          peopleCount: pose.peopleCount ?? 0,
-          framing: pose.framing,
-          meanVisibility: visMean,
-          legVisibility: pose.legVisibility,
-          landmarks: lms,
-          worldLandmarks: wlms,
-        });
 
-        if (i % 6 === 0) {
-          setSeedStatusDetail(`Tracking frame ${i + 1} / ${totalFrames} at 24 fps…`);
+        const ov = seedOverlayRef.current;
+        if (video.readyState < 2) {
+          out.push({
+            frameIndex: i,
+            timeSec: i / KUMSENYE_FPS,
+            detected: false,
+            peopleCount: 0,
+            framing: 'none',
+            meanVisibility: 0,
+            legVisibility: 0,
+            landmarks: null,
+            worldLandmarks: null,
+          });
+          if (ov) {
+            const ctx = ov.getContext('2d');
+            ctx?.clearRect(0, 0, ov.width, ov.height);
+          }
+        } else {
+          const pose = tracker.detectVideoFrame(video, baseTs + i * (1000 / KUMSENYE_FPS), null, false);
+          const lms = pose.landmarks && pose.landmarks.length >= 33 ? pose.landmarks : null;
+          const wlms = pose.worldLandmarks && pose.worldLandmarks.length >= 33 ? pose.worldLandmarks : null;
+          const isDet = Boolean(lms && wlms && pose.framing !== 'none');
+          if (isDet) detectedSoFar += 1;
+          let visMean = 0;
+          if (lms) {
+            for (const p of lms) visMean += p.visibility ?? 0;
+            visMean /= lms.length;
+          }
+          out.push({
+            frameIndex: i,
+            timeSec: i / KUMSENYE_FPS,
+            detected: isDet,
+            peopleCount: pose.peopleCount ?? 0,
+            framing: pose.framing,
+            meanVisibility: visMean,
+            legVisibility: pose.legVisibility,
+            landmarks: lms,
+            worldLandmarks: wlms,
+          });
+
+          // Honest real-time 33-landmark skeleton overlay (draws nothing if undetected)
+          if (ov && video.videoWidth > 0 && video.videoHeight > 0) {
+            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+              ov.width = video.videoWidth;
+              ov.height = video.videoHeight;
+            }
+            const ctx = ov.getContext('2d');
+            if (ctx) {
+              drawTrackedSkeletonOverlay(ctx, ov.width, ov.height, lms, pose.framing, false);
+            }
+          }
+        }
+
+        // Chunked 12-frame repaint yield so live video + skeleton + readouts update visibly
+        const scanned = i + 1;
+        if (scanned % SCAN_CHUNK_FRAMES === 0 || scanned === totalFrames || scanned === 1) {
+          const detPct = (detectedSoFar / scanned) * 100;
+          setScanHud({
+            title,
+            identifier,
+            status: 'tracking',
+            currentTimeSec: targetSec,
+            frameIndex: scanned,
+            totalFrames,
+            pctScanned: (scanned / totalFrames) * 100,
+            detectionPct: detPct,
+            detectedFrames: detectedSoFar,
+            scannedFrames: scanned,
+            statusMessage: `${usingFallback ? 'TRACKING (fallback blob)' : isLocal ? 'TRACKING (local)' : 'TRACKING (live stream)'} · chunk ${Math.ceil(scanned / SCAN_CHUNK_FRAMES)}/${Math.ceil(totalFrames / SCAN_CHUNK_FRAMES)}`,
+            verdictBadge: null,
+            errorMessage: null,
+          });
+          setSeedStatusDetail(
+            `${usingFallback ? 'Scanning fallback blob' : isLocal ? 'Tracking local video' : 'Streaming & tracking'} frame ${scanned} / ${totalFrames} · ${detPct.toFixed(1)}% det`
+          );
           await yieldToEventLoop(0);
         }
       }
       return { frames: out, durationSec: dur, startSec: safeStart, lengthSec: safeLen };
     } finally {
+      const ov = seedOverlayRef.current;
+      if (ov) {
+        const ctx = ov.getContext('2d');
+        ctx?.clearRect(0, 0, ov.width, ov.height);
+      }
       video.pause();
       video.removeAttribute('src');
       video.load();
-      URL.revokeObjectURL(url);
+      if (ownsFallbackBlob && activeUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(activeUrl);
+      } else if (!options?.keepStreamUrlAlive && streamUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(streamUrl);
+      }
     }
   };
 
@@ -1297,6 +1938,625 @@ export function DanceBrain({
     setSeedStatusDetail('Stop requested — finishing current item cleanly…');
   };
 
+  const runTrainingPipelineOnStream = async (opts: {
+    category: BehaviorCategoryId;
+    identifier: string;
+    title: string;
+    archiveUrl: string;
+    streamUrl: string;
+    startSec: number;
+    lengthSec: number;
+    tracker: MediaPipePoseTracker;
+    rest: RigRestSnapshot;
+    maxRounds: number;
+    isLocalUpload?: boolean;
+    keepStreamUrlAlive?: boolean;
+    archiveChoice?: ArchiveMp4Choice;
+    onLog: (entry: Omit<SeedLogEntry, 'id' | 'timestamp'>) => void;
+  }): Promise<{ outcome: 'seeded' | 'rejected' | 'failed'; entry?: SavedDanceEntry }> => {
+    const {
+      category,
+      identifier,
+      title,
+      archiveUrl,
+      streamUrl,
+      startSec,
+      lengthSec,
+      tracker,
+      rest,
+      maxRounds,
+      isLocalUpload,
+      keepStreamUrlAlive,
+      archiveChoice,
+      onLog,
+    } = opts;
+
+    const catShort = getBehaviorCategory(category).shortLabel;
+
+    // 1. Track at 24 fps straight from the HTTP byte-range stream or local video blob
+    setSeedStage('track');
+    await yieldToEventLoop(0);
+    const tracked = await trackStreamOffscreen(streamUrl, startSec, lengthSec, tracker, {
+      keepStreamUrlAlive,
+      isLocalUpload,
+      title,
+      identifier,
+      archiveChoice,
+    });
+
+    if (seedStopRef.current && tracked.frames.length < 4) {
+      return { outcome: 'rejected' };
+    }
+
+    const grade = gradeSourceTrack(tracked.frames);
+    if (!grade.accepted) {
+      const badge = formatVerdictBadge(
+        false,
+        tracked.lengthSec,
+        catShort,
+        grade.detectionPct,
+        grade.rejectReason ?? `${grade.detectionPct.toFixed(1)}% < 80% gate`
+      );
+      setScanHud((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'rejected',
+              pctScanned: 100,
+              detectionPct: grade.detectionPct,
+              statusMessage: grade.rejectReason ?? `Detection ${grade.detectionPct.toFixed(1)}% < 80% gate.`,
+              verdictBadge: badge,
+            }
+          : prev
+      );
+      onLog({
+        category,
+        identifier,
+        title,
+        segmentStartSec: tracked.startSec,
+        segmentLengthSec: tracked.lengthSec,
+        outcome: 'rejected',
+        reason: grade.rejectReason ?? `Detection ${grade.detectionPct.toFixed(0)}% < 80% gate.`,
+        verdictBadge: badge,
+      });
+      return { outcome: 'rejected' };
+    }
+
+    // 2. Temporal Solve + Converter Slot (with mandatory biomechanical projection f.4)
+    setSeedStage('convert');
+    setSeedStatusDetail('Solving temporally + converting with Bend Rule + fused pelvis path…');
+    await yieldToEventLoop(0);
+
+    const isWaistUp = grade.framing !== 'full';
+    const solved = solveTemporalTrack(tracked.frames);
+    const conv = runConverterSlot(
+      activeConverter,
+      solved.frames,
+      rest,
+      grade.framing,
+      darkoNetModel
+    );
+    const pelvisPath = computeFusedPelvisPath(solved.frames, rest, grade.framing);
+
+    if (pelvisPath.pelvisPathBroken) {
+      onLog({
+        category,
+        identifier,
+        title,
+        segmentStartSec: tracked.startSec,
+        segmentLengthSec: tracked.lengthSec,
+        outcome: 'rejected',
+        reason: `Broken root path: ${pelvisPath.pelvisTravelMeters.toFixed(2)} m < ${MIN_FULL_BODY_PELVIS_TRAVEL_M.toFixed(2)} m.`,
+        pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
+      });
+      return { outcome: 'rejected' };
+    }
+
+    const rawFrames = conv.frames.map((bf, idx) => {
+      const body = { ...bf.body };
+      if (isWaistUp) {
+        delete body.pelvis;
+        delete body.thigh_l;
+        delete body.calf_l;
+        delete body.foot_l;
+        delete body.thigh_r;
+        delete body.calf_r;
+        delete body.foot_r;
+      }
+      const pT = !isWaistUp ? pelvisPath.pelvisPositions[idx] : undefined;
+      return { t: bf.t, body, ...(pT ? { __pelvisT: pT } : {}) };
+    });
+
+    const elbow = validateAndFixElbows(rawFrames, solved.frames, rest, null);
+    const bones = collectPresentBones(elbow.frames);
+    const initGains = buildDefaultGains(bones);
+    const danceName = buildCleanDanceName(title, tracked.startSec, tracked.lengthSec);
+
+    const preAuditRig: KumsenyeMocapRigFile = {
+      app: 'kumsenye-mocap',
+      version: 1,
+      fps: 24,
+      name: danceName,
+      source: {
+        identifier,
+        title,
+        archiveUrl,
+        segmentStartSec: tracked.startSec,
+        segmentLengthSec: tracked.lengthSec,
+        framing: grade.framing,
+        detectionPct: Math.round(grade.detectionPct * 10) / 10,
+        leadPerformerMode: grade.maxPeopleSeen > 1,
+        category,
+        pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
+        peakPelvisDisplacementMeters: pelvisPath.peakDisplacementMeters,
+        pelvisPathBroken: false,
+        bendCheck: conv.bendCheck,
+      },
+      bones,
+      gains: initGains,
+      frames: elbow.frames,
+    };
+
+    // 3. Mandatory Internal Audit between Convert and Perform (Section 4h)
+    setSeedStage('audit');
+    setSeedStatusDetail('Auditing questionable frames…');
+    const posture = analyzePostureAndFloor(
+      solved.frames,
+      preAuditRig,
+      null,
+      elbow.elbowCheck,
+      conv.boneLengthVariancePct
+    );
+    const audited = runInternalAudit(
+      preAuditRig,
+      solved.frames,
+      posture,
+      elbow.elbowCheck,
+      conv.boneDevFlagFrames,
+      solved.accelFlagFrames
+    );
+    const interpretation = interpretAuditPassedRig(
+      audited.rig,
+      audited.audit,
+      audited.predictedTailFrames,
+      posture.facing?.turns
+    );
+    const baseRigOut = audited.rig;
+
+    // 4. Perform + Render + Compare baseline
+    setSeedStage('render');
+    const baseCompare = await renderAndCompareForSeed(
+      baseRigOut,
+      tracked.frames,
+      tracker,
+      'Render + compare baseline'
+    );
+
+    if (baseCompare.status === 'render-untrackable' || baseCompare.overallError === null) {
+      onLog({
+        category,
+        identifier,
+        title,
+        segmentStartSec: tracked.startSec,
+        segmentLengthSec: tracked.lengthSec,
+        outcome: 'rejected',
+        reason: baseCompare.reason ?? 'render not trackable',
+      });
+      return { outcome: 'rejected' };
+    }
+
+    // 5. Correction / Auto-Calibration rounds (0.5–2.0 gain, keep >= 0.5%, stop < 1% or maxRounds)
+    setSeedStage('correct');
+    let curGains: Partial<Record<CalibrationGainKey, number>> = { ...initGains };
+    let curScore = baseCompare.overallError;
+    let curReport = baseCompare;
+    let curRig = baseRigOut;
+    let everImproved = false;
+    const rounds: TrainingRoundLog[] = [];
+    const exclusions = {
+      twistLowConfidenceFrames: new Set(posture.twistLowConfidenceFrames ?? []),
+      occlusionSuspectedMap: posture.occlusionSuspectedMap ?? {},
+      elbowSuspectMap: elbow.elbowCheck?.suspectFrameMap ?? {},
+    };
+    const labelPrefix = isLocalUpload ? 'Auto-cal' : 'Seed round';
+
+    for (let r = 1; r <= maxRounds; r += 1) {
+      if (seedStopRef.current) break;
+      const candidateGains = computeNextGains(curGains, bones, curReport, r, exclusions);
+      const candidateRig = applyGainsToMocapRig(
+        baseRigOut,
+        candidateGains as Partial<Record<BodyBoneName, number>>
+      );
+      const afterCompare = await renderAndCompareForSeed(
+        candidateRig,
+        tracked.frames,
+        tracker,
+        maxRounds > 1
+          ? `Calibration round ${r}/${maxRounds} render + compare`
+          : 'Correction round render + compare'
+      );
+
+      if (afterCompare.status !== 'ok' || afterCompare.overallError === null) {
+        break;
+      }
+
+      const scoreAfter = afterCompare.overallError;
+      const delta = scoreAfter - curScore;
+      const relImprove = curScore > 0 ? (curScore - scoreAfter) / curScore : 0;
+      const improved = relImprove >= FRAME_LAB_THRESHOLDS.CAL_KEEP_MIN_IMPROVE_RATIO;
+      const isRegression = scoreAfter > curScore + 0.0005;
+
+      const roundLog: TrainingRoundLog = {
+        round: r,
+        timestamp: Date.now(),
+        danceName,
+        sourceTitle: title,
+        castId: activeCastId,
+        scoreBefore: curScore,
+        scoreAfter,
+        delta,
+        kept: improved,
+        isRegression,
+        note: improved
+          ? `${labelPrefix} R${r}: improved ${(relImprove * 100).toFixed(2)}% (${curScore.toFixed(3)} → ${scoreAfter.toFixed(3)} SW) — kept.`
+          : isRegression
+            ? `${labelPrefix} R${r}: REGRESSION (+${(scoreAfter - curScore).toFixed(3)} SW) — reverted.`
+            : `${labelPrefix} R${r}: improved ${(relImprove * 100).toFixed(2)}% (< 0.5% gate) — reference-only.`,
+        gains: candidateGains,
+        worstJoints: afterCompare.worstJoints.map((j) => ({
+          jointName: j.jointName,
+          meanError: j.meanError,
+        })),
+      };
+      rounds.push(roundLog);
+      await appendTrainingLog(roundLog);
+
+      if (!improved) {
+        break;
+      }
+
+      everImproved = true;
+      curGains = candidateGains;
+      curScore = scoreAfter;
+      curReport = afterCompare;
+      curRig = candidateRig;
+
+      if (maxRounds > 1 && relImprove < FRAME_LAB_THRESHOLDS.CAL_STOP_IMPROVE_RATIO) {
+        break;
+      }
+    }
+
+    const exceedsAudit = audited.audit.exceedsTenPctGate;
+    const isRefOnly =
+      !everImproved || exceedsAudit || curScore > FRAME_LAB_THRESHOLDS.REFERENCE_ONLY_MAX_SW;
+    const finalStatus: DanceLearnStatus = isRefOnly
+      ? 'reference-only'
+      : isLocalUpload
+        ? 'learned'
+        : 'scored';
+    const learnedReason = exceedsAudit
+      ? audited.audit.summary
+      : !everImproved
+        ? `Reference-only at ${curScore.toFixed(3)} SW — no improvement ≥ 0.5%.`
+        : curScore > FRAME_LAB_THRESHOLDS.REFERENCE_ONLY_MAX_SW
+          ? `Reference-only at ${curScore.toFixed(3)} SW (> 0.12 SW learned gate).`
+          : isLocalUpload
+            ? `Learned at ${curScore.toFixed(3)} SW after ${rounds.length} calibration round${rounds.length === 1 ? '' : 's'}.`
+            : null;
+
+    // 6. Store rig + audit + Pose Brain + scores + gains in IndexedDB (NO video kept)
+    setSeedStage('store');
+    const now = Date.now();
+    const idPrefix = isLocalUpload ? 'local' : 'seed';
+    const entry: SavedDanceEntry = {
+      id: `${idPrefix}-${now.toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: danceName,
+      sourceIdentifier: identifier,
+      sourceTitle: title,
+      archiveUrl,
+      castId: activeCastId,
+      category,
+      framing: grade.framing,
+      detectionPct: Math.round(grade.detectionPct * 10) / 10,
+      pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
+      pelvisPathBroken: false,
+      bendCheck: conv.bendCheck,
+      elbowCheck: elbow.elbowCheck,
+      audit: audited.audit,
+      facing: posture.facing,
+      accuracy: {
+        overallErrorSw: curScore,
+        footSkateSw: posture.footSkateSw,
+        floorPenetrationSw: posture.floorPenetrationSw,
+        boneLengthVariancePct: posture.boneLengthVariancePct,
+        contestedFramePct: posture.contestedFramePct,
+        auditSummary: audited.audit.summary,
+        handsStatus: posture.handsNote,
+      },
+      poseBrain: interpretation,
+      converterUsed: conv.usedConverter,
+      converterModelVersion: conv.usedConverter === 'darkonet' ? darkoNetModel?.version : undefined,
+      bestScore: curScore,
+      status: finalStatus,
+      learnedReason,
+      gains: curGains as Partial<Record<BodyBoneName, number>>,
+      rig: curRig,
+      rounds,
+      previewLandmarks: tracked.frames.map((f) => encodeCompactLandmarks(f.landmarks)),
+      createdAt: now,
+      updatedAt: now,
+    };
+    entry.preservation = computePreservationReport({
+      rigFrames: entry.rig.frames,
+      sourceFrames: tracked.frames,
+      movementErrorSw: entry.bestScore,
+      category: entry.category,
+    });
+    await saveDanceEntry(entry);
+    setLibrary(await listSavedDances());
+    setAllLogs(await listTrainingLogs());
+
+    const keptBadge = formatVerdictBadge(true, tracked.lengthSec, catShort, grade.detectionPct);
+    setScanHud((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: 'kept',
+            pctScanned: 100,
+            detectionPct: grade.detectionPct,
+            statusMessage: `${grade.framing} · ${pelvisPath.pelvisTravelMeters.toFixed(2)}m travel · ${finalStatus}`,
+            verdictBadge: keptBadge,
+          }
+        : prev
+    );
+
+    onLog({
+      category,
+      identifier,
+      title,
+      segmentStartSec: tracked.startSec,
+      segmentLengthSec: tracked.lengthSec,
+      outcome: 'seeded',
+      reason: `${grade.framing} · ${pelvisPath.pelvisTravelMeters.toFixed(2)}m travel · ${finalStatus}${rounds.length > 0 ? ` · ${rounds.length}r` : ''}`,
+      verdictBadge: keptBadge,
+      score: curScore,
+      pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
+    });
+    return { outcome: 'seeded', entry };
+  };
+
+  const handleAddLocalFiles = (files: File[]) => {
+    const valid: File[] = [];
+    const skipped: string[] = [];
+    for (const f of files) {
+      if (isVideoFile(f)) valid.push(f);
+      else skipped.push(f.name);
+    }
+    if (valid.length > 0) {
+      setLocalQueue((prev) => [...prev, ...valid]);
+      setLocalTrainCategory(activeCategory);
+      onNotify(
+        `Queued ${valid.length} video${valid.length === 1 ? '' : 's'} for Behavior Brain training.`
+      );
+    }
+    if (skipped.length > 0) {
+      onNotify(`Skipped non-video file${skipped.length === 1 ? '' : 's'}: ${skipped.join(', ')}`);
+    }
+  };
+
+  const handleRemoveLocalFile = (index: number) => {
+    setLocalQueue((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleClearLocalQueue = () => {
+    setLocalQueue([]);
+  };
+
+  const handleInspectLocalFile = async (file: File) => {
+    await handleLoadLocalVideo(file);
+  };
+
+  const runLocalTrainingBatch = async (
+    items: {
+      file?: File;
+      streamUrl?: string;
+      title: string;
+      identifier: string;
+      startSec: number;
+      lengthSec: number;
+      category: BehaviorCategoryId;
+      keepStreamUrlAlive?: boolean;
+    }[]
+  ) => {
+    if (seedRunning || items.length === 0) return;
+    const rest = rigRestRef.current;
+    const api = stageApiRef.current;
+    if (!stageLoaded || !rest || !api || !api.hasCharacter()) {
+      onNotify('Attach a Pinoc .vsplat (e.g. Sevan) on the stage before training dropped videos.');
+      return;
+    }
+
+    seedStopRef.current = false;
+    setActiveRunKind('local');
+    setSeedRunning(true);
+    setSeedStopping(false);
+    setSeedRunSummary(null);
+    setSeedAttempted(0);
+    setSeedLogs([]);
+    setSeedStatusDetail('Starting local video training & Pose Landmarker…');
+    setSeedStage('grab');
+
+    const keepAlive = new SeedKeepAliveManager((st) => setKeepAliveStatus(st));
+    keepAliveRef.current = keepAlive;
+    await keepAlive.start();
+
+    let attempted = 0;
+    let trained = 0;
+    let rejected = 0;
+    let failed = 0;
+    const runLogs: SeedLogEntry[] = [];
+    let lastSavedEntry: SavedDanceEntry | null = null;
+
+    const pushLog = (entry: Omit<SeedLogEntry, 'id' | 'timestamp'>) => {
+      const full: SeedLogEntry = {
+        ...entry,
+        id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: Date.now(),
+      };
+      runLogs.unshift(full);
+      setSeedLogs([...runLogs]);
+      if (entry.outcome === 'seeded') trained += 1;
+      else if (entry.outcome === 'rejected') rejected += 1;
+      else failed += 1;
+    };
+
+    try {
+      const tracker = await ensurePoseTracker(4);
+      for (const item of items) {
+        if (seedStopRef.current) break;
+        attempted += 1;
+        setSeedAttempted(attempted);
+        setSeedCategory(item.category);
+        setSeedItemTitle(item.title);
+        setSeedItemId(item.identifier);
+        setSeedStage('grab');
+        setSeedStatusDetail(`Opening local video ${item.title}…`);
+
+        const objectUrl = item.streamUrl ?? (item.file ? URL.createObjectURL(item.file) : '');
+        if (!objectUrl) continue;
+
+        try {
+          const result = await runTrainingPipelineOnStream({
+            category: item.category,
+            identifier: item.identifier,
+            title: item.title,
+            archiveUrl: 'local-upload',
+            streamUrl: objectUrl,
+            startSec: item.startSec,
+            lengthSec: item.lengthSec,
+            tracker,
+            rest,
+            maxRounds: FRAME_LAB_THRESHOLDS.CAL_MAX_ROUNDS,
+            isLocalUpload: true,
+            keepStreamUrlAlive: item.keepStreamUrlAlive,
+            onLog: pushLog,
+          });
+          if (result.entry) {
+            lastSavedEntry = result.entry;
+          }
+        } catch (err) {
+          pushLog({
+            category: item.category,
+            identifier: item.identifier,
+            title: item.title,
+            segmentStartSec: item.startSec,
+            segmentLengthSec: item.lengthSec,
+            outcome: 'failed',
+            reason: err instanceof Error ? err.message : 'Local video training failed.',
+          });
+        }
+      }
+
+      const stopMsg = seedStopRef.current
+        ? `Local training stopped — ${trained} trained, ${rejected} rejected, ${failed} failed.`
+        : `Local training finished — ${trained} trained, ${rejected} rejected, ${failed} failed.`;
+      setSeedStage('done');
+      setSeedStatusDetail(null);
+      setSeedRunSummary(stopMsg);
+      onNotify(stopMsg);
+
+      if (lastSavedEntry) {
+        handleLoadLibraryDance(lastSavedEntry);
+      }
+      if (!seedStopRef.current && items.every((it) => Boolean(it.file))) {
+        setLocalQueue([]);
+      }
+    } catch (err) {
+      const msg = `Local training halted: ${err instanceof Error ? err.message : 'unknown error'}`;
+      setSeedRunSummary(msg);
+      setSeedStage('done');
+      onNotify(msg);
+    } finally {
+      await keepAlive.stop();
+      keepAliveRef.current = null;
+      setSeedRunning(false);
+      setSeedStopping(false);
+      setActiveRunKind(null);
+      seedStopRef.current = false;
+    }
+  };
+
+  const handleTrainLocalQueue = async () => {
+    if (localQueue.length === 0) return;
+    await runLocalTrainingBatch(
+      localQueue.map((file) => ({
+        file,
+        title: file.name.replace(/\.[^.]+$/, ''),
+        identifier: `local-${toSlug(file.name)}`,
+        startSec: localStartSec,
+        lengthSec: localLengthSec,
+        category: localTrainCategory,
+      }))
+    );
+  };
+
+  const handleTrainCurrentSegment = async () => {
+    if (!segmentUrl || !segmentMeta) {
+      onNotify('Load or drop a video segment first.');
+      return;
+    }
+    await runLocalTrainingBatch([
+      {
+        streamUrl: segmentUrl,
+        title: segmentMeta.title,
+        identifier: segmentMeta.identifier,
+        startSec: segmentStartSec,
+        lengthSec: segmentLengthSec,
+        category: activeCategory,
+        keepStreamUrlAlive: true,
+      },
+    ]);
+  };
+
+  const handleGrabDragEnter = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    grabDragDepthRef.current += 1;
+    setGrabDragActive(true);
+  };
+
+  const handleGrabDragOver = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleGrabDragLeave = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    grabDragDepthRef.current = Math.max(0, grabDragDepthRef.current - 1);
+    if (grabDragDepthRef.current === 0) setGrabDragActive(false);
+  };
+
+  const handleGrabDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    grabDragDepthRef.current = 0;
+    setGrabDragActive(false);
+    const files = Array.from(e.dataTransfer.files ?? []).filter(isVideoFile);
+    if (files.length === 0) {
+      onNotify('Drop a video file (MP4, WebM, MOV) to load or train.');
+      return;
+    }
+    void handleLoadLocalVideo(files[0]);
+    if (files.length > 1) {
+      handleAddLocalFiles(files.slice(1));
+    }
+  };
+
   const handleStartSeed = async () => {
     if (seedRunning) return;
     const rest = rigRestRef.current;
@@ -1311,6 +2571,7 @@ export function DanceBrain({
     const segLength = 20;
 
     seedStopRef.current = false;
+    setActiveRunKind('seed');
     setSeedRunning(true);
     setSeedStopping(false);
     setSeedRunSummary(null);
@@ -1415,231 +2676,37 @@ export function DanceBrain({
           setSeedAttempted(attempted);
 
           try {
-            // 1. Grab smallest .ia.mp4 (one download at a time)
+            // 1. Resolve Archive MP4 stream URL (NO full-file download — browser seeks via HTTP Range)
             setSeedStage('grab');
-            setSeedStatusDetail('Looking up smallest .ia.mp4 derivative…');
+            setSeedStatusDetail('Resolving streamable .ia.mp4 derivative…');
             const choice = await pickSmallestAdequateMp4(item.identifier);
-            const blob = await downloadArchiveMp4Single(choice, (loaded, total) => {
-              const pct = total > 0 ? ` (${Math.round((loaded / total) * 100)}%)` : '';
-              setSeedStatusDetail(`Downloading ${choice.name}: ${formatBytes(loaded)}${pct}`);
-            });
+            const streamUrl = buildArchiveStreamUrl(choice);
+            setSeedStatusDetail(`Streaming ${choice.name} (window ${segStart}–${segStart + segLength}s)…`);
 
-            // 2. Track at 24 fps using offscreen video (lead performer mode)
-            setSeedStage('track');
-            const tracked = await trackBlobOffscreen(blob, segStart, segLength, tracker);
-            const grade = gradeSourceTrack(tracked.frames);
-            if (!grade.accepted) {
-              pushLog({
-                category: cat.id,
-                identifier: item.identifier,
-                title: item.title,
-                segmentStartSec: tracked.startSec,
-                segmentLengthSec: tracked.lengthSec,
-                outcome: 'rejected',
-                reason: grade.rejectReason ?? `Detection ${grade.detectionPct.toFixed(0)}% < 80% gate.`,
-              });
-              await interruptibleWait(2_500, 'Politeness pause before next item');
-              continue;
-            }
-
-            // 3. Convert (THE HIPS RULE + THE BEND RULE + self-check)
-            setSeedStage('convert');
-            setSeedStatusDetail('Converting with Bend Rule + fused pelvis path…');
-            await yieldToEventLoop(0);
-
-            const isWaistUp = grade.framing !== 'full';
-            const bendRes = convertFramesWithBendRule(tracked.frames, rest, grade.framing);
-            const pelvisPath = computeFusedPelvisPath(tracked.frames, rest, grade.framing);
-
-            if (pelvisPath.pelvisPathBroken) {
-              pushLog({
-                category: cat.id,
-                identifier: item.identifier,
-                title: item.title,
-                segmentStartSec: tracked.startSec,
-                segmentLengthSec: tracked.lengthSec,
-                outcome: 'rejected',
-                reason: `Broken root path: ${pelvisPath.pelvisTravelMeters.toFixed(2)} m < ${MIN_FULL_BODY_PELVIS_TRAVEL_M.toFixed(2)} m.`,
-                pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
-              });
-              await interruptibleWait(2_500, 'Politeness pause before next item');
-              continue;
-            }
-
-            const frames = bendRes.frames.map((bf, idx) => {
-              const body = { ...bf.body };
-              if (isWaistUp) {
-                delete body.pelvis;
-                delete body.thigh_l;
-                delete body.calf_l;
-                delete body.foot_l;
-                delete body.thigh_r;
-                delete body.calf_r;
-                delete body.foot_r;
-              }
-              const pT = !isWaistUp ? pelvisPath.pelvisPositions[idx] : undefined;
-              return { t: bf.t, body, ...(pT ? { __pelvisT: pT } : {}) };
-            });
-
-            const bones = collectPresentBones(frames);
-            const initGains = buildDefaultGains(bones);
-            const danceName = buildCleanDanceName(item.title, tracked.startSec, tracked.lengthSec);
-
-            const baseSeedRig: KumsenyeMocapRigFile = {
-              app: 'kumsenye-mocap',
-              version: 1,
-              fps: 24,
-              name: danceName,
-              source: {
-                identifier: item.identifier,
-                title: item.title,
-                archiveUrl: item.archiveUrl,
-                segmentStartSec: tracked.startSec,
-                segmentLengthSec: tracked.lengthSec,
-                framing: grade.framing,
-                detectionPct: Math.round(grade.detectionPct * 10) / 10,
-                leadPerformerMode: grade.maxPeopleSeen > 1,
-                category: cat.id,
-                pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
-                peakPelvisDisplacementMeters: pelvisPath.peakDisplacementMeters,
-                pelvisPathBroken: false,
-                bendCheck: bendRes.bendCheck,
-              },
-              bones,
-              gains: initGains,
-              frames,
-            };
-
-            // 4. Perform + Render + Compare baseline
-            setSeedStage('render');
-            const baseCompare = await renderAndCompareForSeed(
-              baseSeedRig,
-              tracked.frames,
-              tracker,
-              'Render + compare baseline'
-            );
-
-            if (baseCompare.status === 'render-untrackable' || baseCompare.overallError === null) {
-              pushLog({
-                category: cat.id,
-                identifier: item.identifier,
-                title: item.title,
-                segmentStartSec: tracked.startSec,
-                segmentLengthSec: tracked.lengthSec,
-                outcome: 'rejected',
-                reason: baseCompare.reason ?? 'render not trackable',
-              });
-              await interruptibleWait(2_500, 'Politeness pause before next item');
-              continue;
-            }
-
-            // 5. ONE Correction Round (0.5–2.0 gain, keep better, never hide regression)
-            setSeedStage('correct');
-            const scoreBefore = baseCompare.overallError;
-            const candidateGains = computeNextGains(initGains, bones, baseCompare, 1);
-            const candidateRig = applyGainsToMocapRig(baseSeedRig, candidateGains);
-            const afterCompare = await renderAndCompareForSeed(
-              candidateRig,
-              tracked.frames,
-              tracker,
-              'Correction round render + compare'
-            );
-
-            let finalRig = baseSeedRig;
-            let finalGains = initGains;
-            let finalScore = scoreBefore;
-            let finalStatus: 'scored' | 'learned' = 'scored';
-            let learnedReason: string | null = null;
-            const rounds: TrainingRoundLog[] = [];
-
-            if (afterCompare.status === 'ok' && afterCompare.overallError !== null) {
-              const scoreAfter = afterCompare.overallError;
-              const delta = scoreAfter - scoreBefore;
-              const improved = scoreAfter < scoreBefore - 0.0005;
-              const isRegression = scoreAfter > scoreBefore + 0.0005;
-              const roundLog: TrainingRoundLog = {
-                round: 1,
-                timestamp: Date.now(),
-                danceName,
-                sourceTitle: item.title,
-                castId: activeCastId,
-                scoreBefore,
-                scoreAfter,
-                delta,
-                kept: improved,
-                isRegression,
-                note: improved
-                  ? `Seed round improved ${(scoreBefore - scoreAfter).toFixed(3)} SW — kept new gains.`
-                  : isRegression
-                    ? `Seed round REGRESSION (+${(scoreAfter - scoreBefore).toFixed(3)} SW) — reverted to baseline.`
-                    : `Seed round plateaued (${scoreAfter.toFixed(3)} SW vs ${scoreBefore.toFixed(3)} SW) — learned.`,
-                gains: candidateGains,
-                worstJoints: afterCompare.worstJoints.map((j) => ({
-                  jointName: j.jointName,
-                  meanError: j.meanError,
-                })),
-              };
-              rounds.push(roundLog);
-              await appendTrainingLog(roundLog);
-
-              if (improved) {
-                finalRig = candidateRig;
-                finalGains = candidateGains;
-                finalScore = scoreAfter;
-                finalStatus = 'scored';
-              } else {
-                finalStatus = 'learned';
-                learnedReason = isRegression
-                  ? `Learned at ${scoreBefore.toFixed(3)} SW — correction regressed to ${scoreAfter.toFixed(3)} SW, kept baseline.`
-                  : `Learned at ${scoreBefore.toFixed(3)} SW — stopped improving (${scoreAfter.toFixed(3)} SW).`;
-              }
-            }
-
-            // 6. Store rig + category + scores + gains in IndexedDB (NO video kept)
-            setSeedStage('store');
-            const now = Date.now();
-            const entry: SavedDanceEntry = {
-              id: `seed-${now.toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-              name: danceName,
-              sourceIdentifier: item.identifier,
-              sourceTitle: item.title,
-              archiveUrl: item.archiveUrl,
-              castId: activeCastId,
-              category: cat.id,
-              framing: grade.framing,
-              detectionPct: Math.round(grade.detectionPct * 10) / 10,
-              pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
-              pelvisPathBroken: false,
-              bendCheck: bendRes.bendCheck,
-              bestScore: finalScore,
-              status: finalStatus,
-              learnedReason,
-              gains: finalGains,
-              rig: finalRig,
-              rounds,
-              createdAt: now,
-              updatedAt: now,
-            };
-            await saveDanceEntry(entry);
-            existingKeys.add(dedupeKey);
-
-            setLibrary(await listSavedDances());
-            setAllLogs(await listTrainingLogs());
-
-            pushLog({
+            const result = await runTrainingPipelineOnStream({
               category: cat.id,
               identifier: item.identifier,
               title: item.title,
-              segmentStartSec: tracked.startSec,
-              segmentLengthSec: tracked.lengthSec,
-              outcome: 'seeded',
-              reason: `${grade.framing} · ${pelvisPath.pelvisTravelMeters.toFixed(2)}m travel · ${finalStatus === 'learned' ? 'learned' : 'scored'}`,
-              score: finalScore,
-              pelvisTravelMeters: pelvisPath.pelvisTravelMeters,
+              archiveUrl: item.archiveUrl,
+              streamUrl,
+              startSec: segStart,
+              lengthSec: segLength,
+              tracker,
+              rest,
+              maxRounds: 1,
+              isLocalUpload: false,
+              archiveChoice: choice,
+              onLog: pushLog,
             });
+            if (result.outcome === 'seeded') {
+              existingKeys.add(dedupeKey);
+            }
           } catch (err) {
             const isThrottle = err instanceof ArchiveHttpError && err.isThrottle;
-            const msg = err instanceof Error ? err.message : 'Unexpected seed error.';
+            const rawMsg = err instanceof Error ? err.message : 'Unexpected seed error.';
+            const msg = /^failed to fetch$/i.test(rawMsg.trim())
+              ? 'Archive media relay unreachable (network error).'
+              : rawMsg;
             pushLog({
               category: cat.id,
               identifier: item.identifier,
@@ -1682,6 +2749,7 @@ export function DanceBrain({
       keepAliveRef.current = null;
       setSeedRunning(false);
       setSeedStopping(false);
+      setActiveRunKind(null);
       seedStopRef.current = false;
     }
   };
@@ -1717,10 +2785,11 @@ export function DanceBrain({
         </div>
       </div>
 
-      {/* Autonomous Seed Runner + Export Library */}
+      {/* Autonomous Seed Runner + Drag-and-Drop Local Video Trainer + Export Library */}
       <SeedRunPanel
         running={seedRunning}
         stopping={seedStopping}
+        activeRunKind={activeRunKind}
         cap={seedCap}
         onCapChange={setSeedCap}
         onStart={() => void handleStartSeed()}
@@ -1739,6 +2808,21 @@ export function DanceBrain({
         logs={seedLogs}
         keepAlive={keepAliveStatus}
         runSummary={seedRunSummary}
+        liveVideoRef={seedVideoRef}
+        liveOverlayRef={seedOverlayRef}
+        scanHud={scanHud}
+        localCategory={localTrainCategory}
+        onLocalCategoryChange={setLocalTrainCategory}
+        localStartSec={localStartSec}
+        onLocalStartSecChange={setLocalStartSec}
+        localLengthSec={localLengthSec}
+        onLocalLengthSecChange={setLocalLengthSec}
+        localQueue={localQueue}
+        onAddLocalFiles={handleAddLocalFiles}
+        onRemoveLocalFile={handleRemoveLocalFile}
+        onClearLocalQueue={handleClearLocalQueue}
+        onTrainLocalQueue={() => void handleTrainLocalQueue()}
+        onInspectLocalFile={(file) => void handleInspectLocalFile(file)}
       />
 
       {/* Six-Station Loop Rail (status per station) */}
@@ -1938,7 +3022,17 @@ export function DanceBrain({
 
           {/* STATION 2: GRAB */}
           {activeStation === 'grab' && (
-            <section className="rounded-xl border border-white/8 bg-[#181a1e] p-5 space-y-4">
+            <section
+              onDragEnter={handleGrabDragEnter}
+              onDragOver={handleGrabDragOver}
+              onDragLeave={handleGrabDragLeave}
+              onDrop={handleGrabDrop}
+              className={`rounded-xl border p-5 space-y-4 transition-colors ${
+                grabDragActive
+                  ? 'border-[#e09f3e] bg-[#e09f3e]/[0.06] ring-1 ring-[#e09f3e]/50'
+                  : 'border-white/8 bg-[#181a1e]'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-base font-semibold text-[#eceef0]">
@@ -2023,34 +3117,70 @@ export function DanceBrain({
               )}
 
               {!segmentMeta && !grabbingId && (
-                <div className="rounded-lg border border-dashed border-white/12 bg-[#111214] px-4 py-8 text-center text-xs text-[#707784]">
-                  Search and grab an open tape in Station 01, or drop/pick a local MP4 above.
-                </div>
+                <button
+                  type="button"
+                  onClick={() => localVideoInputRef.current?.click()}
+                  className={`w-full rounded-lg border border-dashed px-4 py-8 text-center text-xs transition-colors cursor-pointer ${
+                    grabDragActive
+                      ? 'border-[#e09f3e] bg-[#e09f3e]/12 text-[#eceef0]'
+                      : 'border-white/15 bg-[#111214] text-[#707784] hover:border-[#e09f3e]/45 hover:text-[#a1a7b3]'
+                  }`}
+                >
+                  {grabDragActive
+                    ? 'Drop video file here to load & train'
+                    : 'Drag & drop a video file here (MP4, WebM, MOV), click to browse, or grab an open tape in Station 01.'}
+                </button>
               )}
 
               {segmentMeta && segmentUrl && (
                 <div className="space-y-3">
-                  <div className="relative overflow-hidden rounded-lg border border-white/10 bg-black aspect-video">
-                    <video
-                      ref={segmentVideoRef}
-                      src={segmentUrl}
-                      controls
-                      muted
-                      playsInline
-                      crossOrigin="anonymous"
-                      className="h-full w-full object-contain"
-                      onLoadedMetadata={(e) => {
-                        const d = e.currentTarget.duration;
-                        if (Number.isFinite(d) && d > 0) {
-                          setSegmentMeta((prev) => (prev ? { ...prev, durationSec: d } : prev));
-                        }
-                      }}
-                    />
-                    <canvas
-                      ref={segmentOverlayRef}
-                      className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-                    />
-                  </div>
+                  <StreamScanPlayer
+                    videoRef={segmentVideoRef}
+                    overlayRef={segmentOverlayRef}
+                    src={segmentUrl}
+                    controls
+                    maxHeightClass="max-h-[380px]"
+                    onLoadedMetadata={(d) => {
+                      setSegmentMeta((prev) => (prev ? { ...prev, durationSec: d } : prev));
+                    }}
+                    onVideoError={(msg) => {
+                      setGrabError(msg);
+                      setTrackHud({
+                        title: segmentMeta.title,
+                        identifier: segmentMeta.identifier,
+                        status: 'error',
+                        currentTimeSec: 0,
+                        frameIndex: 0,
+                        totalFrames: Math.max(2, Math.floor(segmentLengthSec * KUMSENYE_FPS)),
+                        pctScanned: 0,
+                        detectionPct: 0,
+                        detectedFrames: 0,
+                        scannedFrames: 0,
+                        statusMessage: msg,
+                        verdictBadge: null,
+                        errorMessage: msg,
+                      });
+                    }}
+                    hud={
+                      trackHud ?? {
+                        title: segmentMeta.title,
+                        identifier: segmentMeta.identifier,
+                        status: 'streaming',
+                        currentTimeSec: segmentStartSec,
+                        frameIndex: 0,
+                        totalFrames: Math.max(2, Math.floor(segmentLengthSec * KUMSENYE_FPS)),
+                        pctScanned: 0,
+                        detectionPct: 0,
+                        detectedFrames: 0,
+                        scannedFrames: 0,
+                        statusMessage: segmentMeta.isLocalUpload
+                          ? 'Local video loaded — trim window and Train Clip or Go to Track'
+                          : `STREAMING · ${segmentMeta.fileName} (no full download)`,
+                        verdictBadge: null,
+                        errorMessage: null,
+                      }
+                    }
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/8 bg-[#111214] px-3.5 py-2.5">
                     <div className="min-w-0">
@@ -2088,6 +3218,20 @@ export function DanceBrain({
                           className="w-16 rounded border border-white/12 bg-[#181a1e] px-2 py-1 font-mono-tabular text-xs text-[#eceef0]"
                         />
                       </label>
+                      <button
+                        type="button"
+                        disabled={seedRunning || !stageLoaded}
+                        onClick={() => void handleTrainCurrentSegment()}
+                        title={
+                          stageLoaded
+                            ? 'Run full training (Track → Convert → Facing → Audit → Pose Brain → Compare → Auto-Calibrate) on this trimmed clip'
+                            : 'Attach a Pinoc .vsplat on the stage first'
+                        }
+                        className="inline-flex items-center gap-1 rounded-md bg-[#6ec382] px-3 py-1.5 text-xs font-semibold text-[#111214] hover:bg-[#82d194] disabled:opacity-45 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        Train Clip
+                      </button>
                       <button
                         type="button"
                         onClick={() => setActiveStation('track')}
@@ -2144,20 +3288,36 @@ export function DanceBrain({
                 </div>
               </div>
 
-              {/* Keep video element mounted offscreen when not on Grab tab so seeking still works */}
+              {/* Keep video element mounted with live Stream & Scan HUD + honest 33-landmark overlay */}
               {segmentUrl && (
-                <div className="relative overflow-hidden rounded-lg border border-white/8 bg-black aspect-video max-h-[280px] mx-auto">
-                  <video
-                    ref={segmentVideoRef}
+                <div className="max-w-[560px] mx-auto">
+                  <StreamScanPlayer
+                    videoRef={segmentVideoRef}
+                    overlayRef={segmentOverlayRef}
                     src={segmentUrl}
-                    muted
-                    playsInline
-                    crossOrigin="anonymous"
-                    className="h-full w-full object-contain"
-                  />
-                  <canvas
-                    ref={segmentOverlayRef}
-                    className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                    hud={
+                      trackHud ??
+                      (segmentMeta
+                        ? {
+                            title: segmentMeta.title,
+                            identifier: segmentMeta.identifier,
+                            status: 'streaming',
+                            currentTimeSec: segmentStartSec,
+                            frameIndex: 0,
+                            totalFrames: Math.max(2, Math.floor(segmentLengthSec * KUMSENYE_FPS)),
+                            pctScanned: 0,
+                            detectionPct: 0,
+                            detectedFrames: 0,
+                            scannedFrames: 0,
+                            statusMessage: segmentMeta.isLocalUpload
+                              ? 'Local video ready — click Run 24 fps Track'
+                              : 'Stream ready — click Run 24 fps Track',
+                            verdictBadge: null,
+                            errorMessage: null,
+                          }
+                        : null)
+                    }
+                    maxHeightClass="max-h-[310px]"
                   />
                 </div>
               )}
@@ -2763,6 +3923,72 @@ export function DanceBrain({
                   </div>
                 </div>
               )}
+              {/* Section 4 + 5 + 6: Frame Lab, Posture, Audit, DarkoNet Slot, and Pose Brain */}
+              <FrameLabPanel
+                sourceFrames={sourceFrames}
+                renderLandmarks={renderLandmarksList}
+                sourceVideoUrl={segmentUrl}
+                segmentStartSec={segmentStartSec}
+                renderCanvases={capturedCanvasesRef.current}
+                frameIndex={playFrameIdx}
+                onSeekFrame={(idx) => {
+                  setIsPlayingDance(false);
+                  setPlayFrameIdx(idx);
+                }}
+                compareReport={compareReport}
+                posture={postureReport}
+                elbowCheck={elbowReport}
+                audit={auditReport}
+                poseBrain={poseBrainReport}
+                activeConverter={activeConverter}
+                darkoNetModel={darkoNetModel}
+                onUploadDarkoNet={async (file) => {
+                  const meta = await loadDarkoNetOnnxFile(file, 'v0.2-onnx');
+                  setDarkoNetModel(meta);
+                  saveDarkoNetSlotState({ activeConverter: 'bend-rule', model: meta });
+                  setActiveConverter('bend-rule');
+                  onNotify(meta.statusNote);
+                }}
+                onScoreDarkoNetBenchmark={async () => {
+                  if (!darkoNetModel || sourceFrames.length === 0 || !rigRestRef.current) {
+                    onNotify('Track a clip and load a cast rest rig before scoring DarkoNet ONNX.');
+                    return;
+                  }
+                  const scored = await scoreDarkoNetOnBenchmark(
+                    darkoNetModel,
+                    sourceFrames,
+                    rigRestRef.current,
+                    activeRig?.source.framing ?? 'full',
+                    compareReport?.overallError ?? 0.08
+                  );
+                  setDarkoNetModel(scored);
+                  saveDarkoNetSlotState({ activeConverter, model: scored });
+                  onNotify(scored.statusNote);
+                }}
+                graftBenchmark={graftBenchmark}
+                onRunGraftTest={() => {
+                  if (!activeRig || activeRig.frames.length < 18) {
+                    onNotify('Need an active rig with >= 18 frames to run the 3-way Graft Test.');
+                    return;
+                  }
+                  const res = runGraftCompetition(activeRig.name, activeRig.frames, 8);
+                  setGraftBenchmark(res);
+                  onNotify(
+                    `Graft winner: ${res.winner} (interp ${res.interpolationErrSw.toFixed(4)} vs prior ${res.poseBrainErrSw.toFixed(4)} vs blend ${res.ensembleErrSw.toFixed(4)} SW).`
+                  );
+                }}
+                onSelectConverter={(kind) => {
+                  if (kind === 'darkonet' && !darkoNetModel?.beatsBaseline) return;
+                  setActiveConverter(kind);
+                  saveDarkoNetSlotState({ activeConverter: kind, model: darkoNetModel });
+                }}
+                onRunAutoCalibrate={handleRunAutoCalibrate}
+                calibrating={autoCalibrating}
+                calibrationNote={calibrationNote}
+                canCalibrate={Boolean(compareReport?.status === 'ok' && baseRig)}
+                learnedStatus={learnedStatus}
+                learnedReason={learnedReason}
+              />
             </section>
           )}
         </div>
@@ -2897,9 +4123,14 @@ export function DanceBrain({
                             className="h-1.5 w-1.5 rounded-full shrink-0"
                             style={{ backgroundColor: getBehaviorCategory(entry.category).accentHex }}
                           />
-                          <div className="truncate text-xs font-medium text-[#eceef0]">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewClip(entry)}
+                            className="truncate text-left text-xs font-medium text-[#eceef0] hover:text-[#9be0ab] hover:underline underline-offset-2 cursor-pointer"
+                            title="Click to play back with stored 33-landmark skeleton overlay"
+                          >
                             {entry.name}
-                          </div>
+                          </button>
                         </div>
                         <div className="font-mono-tabular text-[10px] text-[#707784] truncate">
                           {entry.framing} ·{' '}
@@ -2931,17 +4162,42 @@ export function DanceBrain({
                           · {entry.rounds.length}r ·{' '}
                           {entry.bestScore !== null ? `${entry.bestScore.toFixed(3)} SW` : 'unscored'}
                         </div>
+                        {/* Section 6.2: Recognition only displays when evidence features fired */}
+                        {entry.poseBrain?.recognition && entry.poseBrain.recognition.evidence.length > 0 && (
+                          <div className="text-[10px] text-[#9ab7d9] truncate">
+                            {entry.poseBrain.recognition.category} · {entry.poseBrain.recognition.subLabel} (
+                            {Math.round(entry.poseBrain.recognition.confidence * 100)}%) —{' '}
+                            {entry.poseBrain.recognition.evidence.join(', ')}
+                          </div>
+                        )}
                       </div>
                       <span
                         className={`shrink-0 font-mono-tabular text-[10px] ${
-                          entry.status === 'learned' ? 'text-[#6ec382]' : 'text-[#e09f3e]'
+                          entry.status === 'learned'
+                            ? 'text-[#6ec382]'
+                            : entry.status === 'reference-only'
+                              ? 'text-[#d46262]'
+                              : 'text-[#e09f3e]'
                         }`}
                       >
-                        {entry.status === 'learned' ? 'Learned' : 'Scored'}
+                        {entry.status === 'learned'
+                          ? 'Learned'
+                          : entry.status === 'reference-only'
+                            ? 'Reference'
+                            : 'Scored'}
                       </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewClip(entry)}
+                        className="inline-flex items-center gap-1 rounded border border-[#6ec382]/35 bg-[#6ec382]/10 px-2 py-1 text-[10px] text-[#9be0ab] hover:bg-[#6ec382]/20 cursor-pointer"
+                        title="Play back clip with its stored 33-landmark skeleton overlay"
+                      >
+                        <Play className="h-2.5 w-2.5 fill-current" />
+                        Watch
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleLoadLibraryDance(entry)}
@@ -3028,6 +4284,13 @@ export function DanceBrain({
           downloadJsonFile(rig, `${toSlug(rig.name)}.kumsenye-mocap.json`)
         }
       />
+
+      {previewClip && (
+        <LibrarySkeletonModal
+          entry={previewClip}
+          onClose={() => setPreviewClip(null)}
+        />
+      )}
     </div>
   );
 }

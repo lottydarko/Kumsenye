@@ -1,0 +1,442 @@
+import express from 'express';
+import { Readable } from 'node:stream';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT ?? 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+
+const ARCHIVE_HOST_RE = /^([a-z0-9-]+\.)*archive\.org$/i;
+const MAX_REDIRECT_HOPS = 3;
+
+function validateArchiveMediaUrl(raw: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.port && parsed.port !== '443') return null;
+  if (!ARCHIVE_HOST_RE.test(parsed.hostname)) return null;
+  // Only proxy actual MP4 media derivatives
+  if (!/\.mp4$/i.test(parsed.pathname)) return null;
+  return parsed;
+}
+
+async function fetchArchiveWithSafeRedirects(
+  initialUrl: URL,
+  rangeHeader: string | undefined,
+  signal: AbortSignal
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    const headers: Record<string, string> = {
+      'User-Agent': 'KumsenyeStudio/1.0 (+public-domain-archive-loader)',
+    };
+    if (rangeHeader) headers.Range = rangeHeader;
+
+    const upstream = await fetch(currentUrl.toString(), {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal,
+    });
+
+    if (
+      upstream.status >= 300 &&
+      upstream.status < 400 &&
+      upstream.headers.has('location')
+    ) {
+      const loc = upstream.headers.get('location') ?? '';
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(loc, currentUrl);
+      } catch {
+        throw new Error('Archive mirror returned an invalid redirect location.');
+      }
+      const validated = validateArchiveMediaUrl(nextUrl.toString());
+      if (!validated) {
+        throw new Error(`Blocked redirect to disallowed host: ${nextUrl.hostname}`);
+      }
+      currentUrl = validated;
+      continue;
+    }
+
+    return upstream;
+  }
+  throw new Error('Too many redirects from Archive mirror.');
+}
+
+async function createServer() {
+  const app = express();
+  app.disable('x-powered-by');
+
+  // Same-origin streaming proxy for public-domain Archive.org MP4 media bytes.
+  // Bypasses mirror hosts that omit Access-Control-Allow-Origin while strictly
+  // confining fetches to HTTPS *.archive.org/*.mp4 URLs.
+  const handleIaMedia = async (req: express.Request, res: express.Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const validated = validateArchiveMediaUrl(rawUrl);
+    if (!validated) {
+      res.status(400).json({
+        error: 'Only HTTPS *.archive.org *.mp4 media URLs are permitted.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    req.on('close', onClose);
+
+    try {
+      const rangeHeader =
+        typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const upstream = await fetchArchiveWithSafeRedirects(
+        validated,
+        rangeHeader,
+        controller.signal
+      );
+
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          error: `Archive mirror returned HTTP ${upstream.status}${upstream.statusText ? ` ${upstream.statusText}` : ''}.`,
+        });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/json')) {
+        res.status(502).json({
+          error: `Archive mirror returned unexpected ${contentType.split(';')[0]} instead of video bytes.`,
+        });
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'video/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+      // Always advertise byte-range support so Chrome HTMLMediaElement seeks cleanly
+      res.setHeader('Accept-Ranges', 'bytes');
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        controller.abort();
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as Parameters<typeof Readable.fromWeb>[0]
+      );
+      nodeStream.on('error', (err) => {
+        if (!res.headersSent) {
+          res.status(502).json({ error: `Archive stream failed: ${err.message}` });
+        } else {
+          res.destroy(err);
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : 'Upstream Archive mirror error.';
+      if (!res.headersSent) {
+        res.status(502).json({ error: msg });
+      } else {
+        res.end();
+      }
+    } finally {
+      req.off('close', onClose);
+    }
+  };
+  app.get('/api/ia-media', handleIaMedia);
+  app.head('/api/ia-media', handleIaMedia);
+
+  const IA_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+  interface IaMetadataFile {
+    name?: string;
+    format?: string;
+    size?: string | number;
+  }
+
+  interface IaResolvedChoice {
+    identifier: string;
+    name: string;
+    url: string;
+    sizeBytes: number;
+    format: string;
+    isIaMp4: boolean;
+  }
+
+  async function resolveArchiveMp4Choices(
+    identifier: string,
+    signal: AbortSignal
+  ): Promise<{ choices: IaResolvedChoice[] }> {
+    const metaUrl = `https://archive.org/metadata/${encodeURIComponent(identifier)}`;
+    const metaRes = await fetch(metaUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'KumsenyeStudio/1.0 (+public-domain-archive-loader)',
+      },
+      signal,
+    });
+    if (!metaRes.ok) {
+      const err = new Error(
+        `Archive metadata returned HTTP ${metaRes.status} for ${identifier}.`
+      ) as Error & { status?: number };
+      err.status = metaRes.status;
+      throw err;
+    }
+    const metaCt = (metaRes.headers.get('content-type') ?? '').toLowerCase();
+    if (metaCt.includes('text/html')) {
+      const err = new Error(
+        `Archive metadata temporarily returned HTML instead of JSON for ${identifier} (rate limit or maintenance).`
+      ) as Error & { status?: number };
+      err.status = 503;
+      throw err;
+    }
+    const meta = (await metaRes.json()) as {
+      server?: string;
+      dir?: string;
+      workable_servers?: string[];
+      files?: IaMetadataFile[];
+    };
+    const files = Array.isArray(meta?.files) ? meta.files : [];
+    const serverRaw =
+      (typeof meta?.server === 'string' && meta.server.trim()) ||
+      (Array.isArray(meta?.workable_servers) &&
+      typeof meta.workable_servers[0] === 'string'
+        ? meta.workable_servers[0].trim()
+        : '');
+    const server = serverRaw.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const dirRaw = typeof meta?.dir === 'string' ? meta.dir.trim() : '';
+    const dir = dirRaw ? `/${dirRaw.replace(/^\/+|\/+$/g, '')}` : '';
+    const mirrorBase = server && dir ? `https://${server}${dir}` : null;
+
+    const choices: IaResolvedChoice[] = [];
+    for (const f of files) {
+      const name = typeof f?.name === 'string' ? f.name : '';
+      if (!name || !/\.mp4$/i.test(name)) continue;
+      if (name.includes('..') || name.startsWith('/') || name.includes('\\')) continue;
+      const sizeBytes = Number(f.size ?? 0) || 0;
+      if (sizeBytes > 0 && sizeBytes < 120_000) continue;
+      const isIaMp4 = /\.ia\.mp4$/i.test(name);
+      const encodedPath = name
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      const candidateUrl = mirrorBase
+        ? `${mirrorBase}/${encodedPath}`
+        : `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedPath}`;
+      if (!validateArchiveMediaUrl(candidateUrl)) continue;
+      choices.push({
+        identifier,
+        name,
+        url: candidateUrl,
+        sizeBytes,
+        format: String(f.format ?? 'MP4'),
+        isIaMp4,
+      });
+    }
+
+    choices.sort((a, b) => {
+      if (a.isIaMp4 !== b.isIaMp4) return a.isIaMp4 ? -1 : 1;
+      const sa = a.sizeBytes > 0 ? a.sizeBytes : Number.MAX_SAFE_INTEGER;
+      const sb = b.sizeBytes > 0 ? b.sizeBytes : Number.MAX_SAFE_INTEGER;
+      return sa - sb;
+    });
+
+    return { choices };
+  }
+
+  // Server-side Archive metadata resolver so the grab path never fetches archive.org directly.
+  app.get('/api/ia-meta/:identifier', async (req, res) => {
+    const identifier = String(req.params.identifier ?? '').trim();
+    if (!IA_IDENTIFIER_RE.test(identifier)) {
+      res.status(400).json({ error: 'Invalid Archive.org identifier.' });
+      return;
+    }
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    req.on('close', onClose);
+    try {
+      const { choices } = await resolveArchiveMp4Choices(identifier, controller.signal);
+      if (choices.length === 0) {
+        res.status(404).json({
+          error: `No playable MP4 derivative found in Archive item ${identifier}.`,
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ choice: choices[0], choices });
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const status = (err as { status?: number })?.status;
+      const httpStatus = status && status >= 400 && status < 600 ? status : 502;
+      const msg = err instanceof Error ? err.message : 'Archive metadata lookup failed.';
+      res.status(httpStatus).json({ error: msg });
+    } finally {
+      req.off('close', onClose);
+    }
+  });
+
+  // Grab Fix Amendment endpoint: GET/HEAD /api/ia/<identifier>/<filename>
+  // Resolves metadata server-side, prefers <identifier>.ia.mp4 else smallest .mp4,
+  // follows redirects server-side, supports HTTP Range, and returns JSON errors.
+  const handleIaByIdentifier = async (req: express.Request, res: express.Response) => {
+    const match = /^\/api\/ia\/([^/]+)\/(.+)$/.exec(req.path);
+    if (!match) {
+      res.status(400).json({ error: 'Expected /api/ia/<identifier>/<filename>.' });
+      return;
+    }
+    let identifier: string;
+    let requestedFile: string;
+    try {
+      identifier = decodeURIComponent(match[1]).trim();
+      requestedFile = decodeURIComponent(match[2]).trim();
+    } catch {
+      res.status(400).json({ error: 'Malformed URL encoding in Archive path.' });
+      return;
+    }
+    if (!IA_IDENTIFIER_RE.test(identifier)) {
+      res.status(400).json({ error: 'Invalid Archive.org identifier.' });
+      return;
+    }
+    if (
+      !requestedFile ||
+      requestedFile.includes('..') ||
+      requestedFile.startsWith('/') ||
+      requestedFile.includes('\\') ||
+      !/\.mp4$/i.test(requestedFile)
+    ) {
+      res.status(400).json({ error: 'Only safe .mp4 filenames are permitted.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    req.on('close', onClose);
+
+    try {
+      const { choices } = await resolveArchiveMp4Choices(identifier, controller.signal);
+      if (choices.length === 0) {
+        res.status(404).json({
+          error: `No playable MP4 derivative found in Archive item ${identifier}.`,
+        });
+        return;
+      }
+      const exact = choices.find((c) => c.name === requestedFile);
+      const preferred =
+        choices.find((c) => c.name.toLowerCase() === `${identifier.toLowerCase()}.ia.mp4`) ??
+        choices[0];
+      const chosen = exact ?? preferred;
+      const validated = validateArchiveMediaUrl(chosen.url);
+      if (!validated) {
+        res.status(502).json({ error: 'Resolved Archive mirror URL failed validation.' });
+        return;
+      }
+
+      const rangeHeader =
+        typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const upstream = await fetchArchiveWithSafeRedirects(
+        validated,
+        rangeHeader,
+        controller.signal
+      );
+
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          error: `Archive mirror returned HTTP ${upstream.status}${upstream.statusText ? ` ${upstream.statusText}` : ''} for ${identifier}/${chosen.name}.`,
+        });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/json')) {
+        res.status(502).json({
+          error: `Archive mirror returned unexpected ${contentType.split(';')[0]} instead of video bytes.`,
+        });
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'video/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Accept-Ranges', 'bytes');
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        controller.abort();
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as Parameters<typeof Readable.fromWeb>[0]
+      );
+      nodeStream.on('error', (err) => {
+        if (!res.headersSent) {
+          res.status(502).json({ error: `Archive stream failed: ${err.message}` });
+        } else {
+          res.destroy(err);
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const status = (err as { status?: number })?.status;
+      const httpStatus = status && status >= 400 && status < 600 ? status : 502;
+      const msg = err instanceof Error ? err.message : 'Upstream Archive mirror error.';
+      if (!res.headersSent) {
+        res.status(httpStatus).json({ error: msg });
+      } else {
+        res.end();
+      }
+    } finally {
+      req.off('close', onClose);
+    }
+  };
+  app.get(/^\/api\/ia\/[^/]+\/.+$/, handleIaByIdentifier);
+  app.head(/^\/api\/ia\/[^/]+\/.+$/, handleIaByIdentifier);
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get(/.*/, (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kumsenye server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

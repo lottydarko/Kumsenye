@@ -1,6 +1,7 @@
 import type {
   ActionSequenceEntry,
   BehaviorLibraryExportFile,
+  LongVideoChunkRecord,
   SavedDanceEntry,
   TrainingRoundLog,
   WorkingSegmentMeta,
@@ -11,7 +12,8 @@ const DANCES_STORE = 'dances';
 const LOGS_STORE = 'logs';
 const SEGMENT_STORE = 'working_segment';
 const SEQUENCES_STORE = 'sequences';
-const DB_VERSION = 2;
+const LONG_CHUNKS_STORE = 'long_video_chunks';
+const DB_VERSION = 3;
 
 interface StoredSegmentRecord {
   meta: WorkingSegmentMeta;
@@ -34,6 +36,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(SEQUENCES_STORE)) {
         db.createObjectStore(SEQUENCES_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(LONG_CHUNKS_STORE)) {
+        db.createObjectStore(LONG_CHUNKS_STORE, { keyPath: ['clipId', 'chunkIndex'] });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -227,5 +232,54 @@ export async function exportLibraryBundle(): Promise<BehaviorLibraryExportFile> 
     sequences,
     logs,
   };
+}
+
+export async function saveLongVideoChunk(chunk: LongVideoChunkRecord): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(LONG_CHUNKS_STORE, 'readwrite');
+      tx.objectStore(LONG_CHUNKS_STORE).put(chunk);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to save long-video chunk'));
+    });
+    db.close();
+  } catch {
+    // ignore quota limits
+  }
+}
+
+export async function listLongVideoChunks(clipId: string): Promise<LongVideoChunkRecord[]> {
+  try {
+    const db = await openDb();
+    const all = await new Promise<LongVideoChunkRecord[]>((resolve, reject) => {
+      const tx = db.transaction(LONG_CHUNKS_STORE, 'readonly');
+      const req = tx.objectStore(LONG_CHUNKS_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as LongVideoChunkRecord[]) ?? []);
+      req.onerror = () => reject(req.error ?? new Error('Failed to read chunks'));
+    });
+    db.close();
+    return all.filter((c) => c.clipId === clipId).sort((a, b) => a.chunkIndex - b.chunkIndex);
+  } catch {
+    return [];
+  }
+}
+
+export async function clearLongVideoChunks(clipId: string): Promise<void> {
+  try {
+    const chunks = await listLongVideoChunks(clipId);
+    if (chunks.length === 0) return;
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(LONG_CHUNKS_STORE, 'readwrite');
+      const store = tx.objectStore(LONG_CHUNKS_STORE);
+      for (const c of chunks) store.delete([c.clipId, c.chunkIndex]);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
 }
 

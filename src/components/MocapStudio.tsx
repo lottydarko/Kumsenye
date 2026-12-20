@@ -52,11 +52,14 @@ import {
   MOUTH_BONE_MESH_EDGES,
   NEUTRAL_EXPRESSION,
   saveLipBaseline,
+  type FaceMuscleConfidence,
   type GeometricBaseline,
   type LiveExpression,
   type MediaPipeFaceTracker,
   type RawLipSample,
 } from '../lib/faceTracker';
+import { savePersonFaceCapture } from '../lib/faceLibrary';
+import { evaluateMirrorSymmetry } from '../lib/graftEngine';
 import { computeComparisonStats } from '../lib/lipCalibration';
 import {
   createPoseTracker,
@@ -66,6 +69,8 @@ import {
   type MediaPipePoseTracker,
   type RigRestSnapshot,
 } from '../lib/poseTracker';
+import { parseWhisperTranscriptJson, sampleWhisperAtTime } from '../lib/whisperSlot';
+import type { MirrorTakeComparison, WhisperTranscript } from '../types/danceBrain';
 import {
   DRIVER_GAIN,
   KUMSENYE_FPS,
@@ -409,6 +414,7 @@ export function MocapStudio({
       return true;
     }
   });
+  const [xrayViewMode, setXrayViewMode] = useState<boolean>(false);
   const [lipOffsetY, setLipOffsetY] = useState<number>(() => {
     try {
       const v = Number(window.localStorage.getItem('kumsenye_lip_offset_y') ?? '0');
@@ -507,6 +513,12 @@ export function MocapStudio({
   const [takeName, setTakeName] = useState('mocap_take_01');
   const [playingTake, setPlayingTake] = useState(false);
   const [playbackIdx, setPlaybackIdx] = useState(0);
+  const [liveMuscleConf, setLiveMuscleConf] = useState<FaceMuscleConfidence | null>(null);
+  const [mirrorTakeA, setMirrorTakeA] = useState<{ label: string; frames: BodyBoneEulerMap[] } | null>(null);
+  const [mirrorReport, setMirrorReport] = useState<MirrorTakeComparison | null>(null);
+  const [whisperTx, setWhisperTx] = useState<WhisperTranscript | null>(null);
+  const [nearWhisperBreak, setNearWhisperBreak] = useState(false);
+  const fileWhisperInputRef = useRef<HTMLInputElement>(null);
 
   // Side-by-side Video Compare & Calibration Lab (persisted locally in IndexedDB)
   const [compareSessions, setCompareSessions] = useState<CompareSession[]>([]);
@@ -1079,8 +1091,9 @@ export function MocapStudio({
       const tracker = trackerRef.current;
       if (video && tracker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime;
-        const { landmarks, expression, features, aiPrediction, rawSample, avgLuma } =
+        const { landmarks, expression, muscleConfidence, features, aiPrediction, rawSample, avgLuma } =
           tracker.detectVideoFrame(video, now, true, trainedModelRef.current);
+        if (muscleConfidence) setLiveMuscleConf(muscleConfidence);
 
         if (expression) {
           missHoldFrames = 0;
@@ -1286,8 +1299,9 @@ export function MocapStudio({
         const mMirror = videoMirrorRef.current;
 
         if (trackerRef.current && videoTrackerReady) {
-          const { landmarks, expression, features, aiPrediction, rawSample } =
+          const { landmarks, expression, muscleConfidence, features, aiPrediction, rawSample } =
             trackerRef.current.detectVideoFrame(video, now, true, trainedModelRef.current);
+          if (muscleConfidence) setLiveMuscleConf(muscleConfidence);
           drawDots(mediaOverlayRef.current, video, landmarks, mMirror, expression);
           drewFace = Boolean(expression);
           const found = Boolean(expression);
@@ -1307,6 +1321,10 @@ export function MocapStudio({
               sensitivityRef.current
             );
           }
+        }
+        if (whisperTx) {
+          const wSample = sampleWhisperAtTime(whisperTx, video.currentTime);
+          setNearWhisperBreak(wSample.nearPhraseBreak);
         }
 
         // Run multi-dancer Pose Landmarker locking onto the main dancer in the front
@@ -2264,9 +2282,11 @@ export function MocapStudio({
             muscleMap={muscleMap}
             bodyPose={liveBodyPose}
             pelvisSway={livePelvisSway}
+            nearWhisperBreak={nearWhisperBreak}
             showBoneMesh={showBoneMesh}
             showLipMesh={showLipMesh}
             showOralRig={showOralRig}
+            xrayViewMode={xrayViewMode}
             lipOffsetY={lipOffsetY}
             lipOffsetZ={lipOffsetZ}
             gain={DRIVER_GAIN}
@@ -2496,6 +2516,16 @@ export function MocapStudio({
           >
             <Crosshair className="h-3 w-3" />
             {showOralRig ? 'Hide Oral' : 'Teeth / Tongue'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setXrayViewMode((x) => !x)}
+            title="Temporary X-Ray view to check closed-mouth arch seating inside the head volume"
+            className={`inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              xrayViewMode ? 'text-[#e09f3e]' : 'hover:text-[#e09f3e]'
+            }`}
+          >
+            {xrayViewMode ? 'Exit X-Ray' : 'X-Ray Check'}
           </button>
           <button
             type="button"
@@ -3864,6 +3894,105 @@ export function MocapStudio({
               Compare Lips &amp; Calibrate ({compareSessions.length})
             </button>
           )}
+
+          {/* Amendment 22 Face Capture + §11 Mirror Mode + §12 Whisper Slot */}
+          <div className="space-y-2 border-t border-white/8 pt-3 text-[11px]">
+            {liveMuscleConf && (
+              <div className="space-y-1">
+                <div className="font-mono-tabular text-[10px] text-[#8d94a0]">
+                  {liveMuscleConf.summaryLine}
+                </div>
+                {liveMuscleConf.weakMuscles.length > 0 && (
+                  <div className="text-[10px] text-[#e09f3e]">
+                    {liveMuscleConf.weakMuscles.join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              {activeHead && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    savePersonFaceCapture(
+                      activeHead.id,
+                      liveExpr.mouthShape || 'Captured',
+                      liveExpr,
+                      liveMuscleConf
+                    );
+                    setStatusMessage(`Captured expression for ${activeHead.name}'s personal Face Library.`);
+                  }}
+                  className="rounded border border-white/12 bg-white/[0.04] px-2 py-1 text-[10px] text-[#eceef0] hover:border-[#e09f3e]/60 cursor-pointer"
+                >
+                  Save Expr ({activeHead.name.split(' ')[0]})
+                </button>
+              )}
+              <input
+                ref={fileWhisperInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  try {
+                    const tx = parseWhisperTranscriptJson(await file.text());
+                    setWhisperTx(tx);
+                    setStatusMessage(`Loaded Whisper alignment (${tx.words.length} words, ${tx.phraseBreaksSec.length} breath pauses).`);
+                  } catch (err) {
+                    setErrorMessage(err instanceof Error ? err.message : 'Invalid Whisper JSON.');
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileWhisperInputRef.current?.click()}
+                className="rounded border border-white/12 bg-white/[0.04] px-2 py-1 text-[10px] text-[#a1a7b3] hover:text-[#eceef0] cursor-pointer"
+              >
+                {whisperTx ? `Whisper (${whisperTx.words.length}w)` : 'Whisper JSON'}
+              </button>
+              {recordedBodyFrames.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!mirrorTakeA) {
+                      setMirrorTakeA({ label: takeName, frames: recordedBodyFrames });
+                      setStatusMessage(`Stored Take A (${recordedBodyFrames.length}f) — record Take B mirrored and click Compare.`);
+                    } else {
+                      const rep = evaluateMirrorSymmetry(
+                        mirrorTakeA.label,
+                        mirrorTakeA.frames.map((body) => ({ body })),
+                        takeName,
+                        recordedBodyFrames.map((body) => ({ body }))
+                      );
+                      setMirrorReport({
+                        takeAName: mirrorTakeA.label,
+                        takeBName: takeName,
+                        ...rep,
+                        measuredAt: Date.now(),
+                      });
+                      setMirrorTakeA(null);
+                    }
+                  }}
+                  className="rounded border border-white/12 bg-white/[0.04] px-2 py-1 text-[10px] text-[#a1a7b3] hover:text-[#eceef0] cursor-pointer"
+                >
+                  {mirrorTakeA ? 'Compare Symmetry vs Take A' : 'Mirror Take A'}
+                </button>
+              )}
+            </div>
+            {mirrorReport && (
+              <div
+                className={`rounded border px-2 py-1 font-mono-tabular text-[10px] ${
+                  mirrorReport.symmetryVerdict === 'symmetric'
+                    ? 'border-[#6ec382]/35 bg-[#6ec382]/10 text-[#9be8ac]'
+                    : 'border-[#e09f3e]/40 bg-[#e09f3e]/10 text-[#f5cb84]'
+                }`}
+              >
+                {mirrorReport.summary}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
       )}

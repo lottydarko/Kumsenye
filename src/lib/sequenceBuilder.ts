@@ -118,11 +118,25 @@ export function buildActionSequence(
       const overlap = Math.min(fade, Math.floor(frames.length / 2), Math.floor(mapped.length / 2));
       const joinStartIdx = frames.length - overlap;
       const fromClip = clips[cIdx - 1];
+      const fromHasTailGap = Boolean(
+        fromClip.audit?.unrecoverableGaps.some((g) => g.endFrame >= fromClip.rig.frames.length - Math.max(1, fade))
+      );
+      const toHasHeadGap = Boolean(
+        clip.audit?.unrecoverableGaps.some((g) => g.startFrame <= Math.max(1, fade))
+      );
+      const fromTailTurn = fromClip.facing?.turns.find(
+        (tr) => tr.endFrame >= fromClip.rig.frames.length - Math.max(1, fade)
+      );
+      const toHeadTurn = clip.facing?.turns.find((tr) => tr.startFrame <= Math.max(1, fade));
+      const isTurnBoundary = Boolean(fromTailTurn || toHeadTurn);
+      const isCutPoint = fromHasTailGap || toHasHeadGap || isTurnBoundary;
+      const effectiveOverlap = isCutPoint ? 0 : overlap;
+      const effectiveJoinStart = frames.length - effectiveOverlap;
 
-      // Smooth quaternion slerp crossfade across the overlap window
-      for (let k = 0; k < overlap; k += 1) {
-        const t = (k + 1) / (overlap + 1);
-        const targetFrame = frames[joinStartIdx + k];
+      // Smooth quaternion slerp crossfade across the overlap window (never blend across unrecoverable gaps)
+      for (let k = 0; k < effectiveOverlap; k += 1) {
+        const t = (k + 1) / (effectiveOverlap + 1);
+        const targetFrame = frames[effectiveJoinStart + k];
         const nextFrame = mapped[k];
         const keys = new Set<BodyBoneName>([
           ...(Object.keys(targetFrame.body) as BodyBoneName[]),
@@ -143,12 +157,12 @@ export function buildActionSequence(
       }
 
       // Push remainder of next clip
-      const tail = mapped.slice(overlap);
+      const tail = mapped.slice(effectiveOverlap);
       frames.push(...tail);
 
       // Audit join stability across the join region (max single-frame bone pop & hip jump)
-      const checkStart = Math.max(1, joinStartIdx);
-      const checkEnd = Math.min(frames.length - 1, joinStartIdx + Math.max(1, overlap) + 1);
+      const checkStart = Math.max(1, effectiveJoinStart);
+      const checkEnd = Math.min(frames.length - 1, effectiveJoinStart + Math.max(1, effectiveOverlap) + 1);
       let maxBoneJump = 0;
       let maxHipJump = 0;
       let worstFrameIdx = checkStart;
@@ -175,10 +189,17 @@ export function buildActionSequence(
         }
       }
 
-      const bonePop = maxBoneJump > MAX_JOIN_BONE_JUMP_DEG;
-      const hipPop = maxHipJump > MAX_JOIN_HIP_JUMP_M;
+      const bonePop = !isCutPoint && maxBoneJump > MAX_JOIN_BONE_JUMP_DEG;
+      const hipPop = !isCutPoint && maxHipJump > MAX_JOIN_HIP_JUMP_M;
       const flagged = bonePop || hipPop;
       const parts: string[] = [];
+      if (fromHasTailGap || toHasHeadGap) parts.push('hard cut point (unrecoverable audit gap — no blend)');
+      if (isTurnBoundary) {
+        const refTurn = fromTailTurn ?? toHeadTurn;
+        parts.push(
+          `turn boundary cut at ${refTurn?.direction ?? 'turn'} midpoint f${refTurn?.midpointFrame ?? 0} (no blend across turn)`
+        );
+      }
       if (bonePop) parts.push(`bone pop ${maxBoneJump.toFixed(0)}°/f (> ${MAX_JOIN_BONE_JUMP_DEG}°)`);
       if (hipPop) parts.push(`hip jump ${maxHipJump.toFixed(2)} m (> ${MAX_JOIN_HIP_JUMP_M} m)`);
 
@@ -190,7 +211,8 @@ export function buildActionSequence(
         maxBoneJumpDeg: round1(maxBoneJump),
         hipJumpMeters: round3(maxHipJump),
         flagged,
-        reason: flagged ? `Join ${joins.length + 1}: ${parts.join(', ')}` : null,
+        isCutPoint,
+        reason: parts.length > 0 ? `Join ${joins.length + 1}: ${parts.join(', ')}` : null,
       });
     }
 

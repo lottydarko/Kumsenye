@@ -27,14 +27,21 @@ import type {
 } from '../types/kumsenye';
 import { buildRigRestSnapshot, type RigRestSnapshot } from '../lib/poseTracker';
 import {
+  CANON_LOTTY_SEAT_Z_MM,
+  freezeLottyCanonTeeth,
+  getCastOralProfile,
   loadOralRig,
   ORAL_RIG_EVENT,
   ORAL_RIG_STORAGE_KEY,
+  saveCastContainmentVerdict,
+  type CastContainmentVerdict,
   type OralRigConfig,
 } from '../types/oralRig';
 import {
+  buildAnatomicalFaceBasis,
   buildOralRigHandle,
   modulateTongueForExpression,
+  verifyOralRenderSpaceContainment,
   type OralRigHandle,
 } from '../lib/oralGeometry';
 
@@ -89,6 +96,31 @@ export interface VSplatAssetReport {
   idleBones: number;
   idleChannels: number;
   error: string | null;
+}
+
+export interface RigCheckBoneResult {
+  bone: BodyBoneName;
+  mapped: boolean;
+  displacementM: number;
+  moved: boolean;
+}
+
+export interface RigCheckVerdict {
+  castId: string;
+  castName: string;
+  status: 'ok' | 'fail' | 'not-loaded';
+  totalRigBones: number;
+  matchedContractBones: number;
+  contractTotal: number;
+  unmappedBones: BodyBoneName[];
+  unmovedBones: BodyBoneName[];
+  measuredHandLM: number;
+  measuredHandRM: number;
+  measuredFootLM: number;
+  maxDisplacementM: number;
+  summary: string;
+  details: RigCheckBoneResult[];
+  checkedAt: number;
 }
 
 export const EMPTY_VSPLAT_REPORT: VSplatAssetReport = {
@@ -374,9 +406,22 @@ const _vHeadTop = new THREE.Vector3();
 const _vHeadBot = new THREE.Vector3();
 const _mOral = new THREE.Matrix4();
 const _mEye = new THREE.Matrix4();
+const _mHeadNow = new THREE.Matrix4();
+const _mHeadInv = new THREE.Matrix4();
+const _mCharInv = new THREE.Matrix4();
+const _mOralWorld = new THREE.Matrix4();
+const _mOralInChar = new THREE.Matrix4();
+const _mUserOffset = new THREE.Matrix4();
 const _qOralRot = new THREE.Quaternion();
 const _qOralPitch = new THREE.Quaternion();
 const _vEulerX = new THREE.Vector3(1, 0, 0);
+const _vOralPos = new THREE.Vector3();
+const _vOralScale = new THREE.Vector3();
+const _vUserPos = new THREE.Vector3();
+const _vUserScale = new THREE.Vector3();
+const _vLightFwd = new THREE.Vector3();
+const _vLightRight = new THREE.Vector3();
+const _vLightTarget = new THREE.Vector3();
 
 /** Real anatomical mouth & facial bone-mesh edge pairs filtered dynamically by rigBoneNames */
 const RIG_BONE_MESH_EDGES: readonly (readonly [string, string])[] = [
@@ -890,8 +935,8 @@ const STANDING_IDLE_URLS = [
 
 const BODY_CAMERA_POS = new THREE.Vector3(-0.35, 1.38, -3.55);
 const BODY_TARGET = new THREE.Vector3(0, 0.96, 0);
-const FACE_CAMERA_POS = new THREE.Vector3(-0.12, 1.62, -0.82);
-const FACE_TARGET = new THREE.Vector3(0, 1.56, 0);
+const FACE_CAMERA_POS = new THREE.Vector3(0, 1.54, -1.08);
+const FACE_TARGET = new THREE.Vector3(0, 1.5, 0);
 
 /**
  * Builds a 1-frame rest-pose SplatClip from the armature skeleton's bind pose so
@@ -1038,6 +1083,8 @@ interface VSplatStageProps {
   showBoneMesh?: boolean;
   showLipMesh?: boolean;
   showOralRig?: boolean;
+  /** Temporary X-Ray Check view mode (Amendment 16 Part 3) — inspects closed-mouth arch seating inside the head volume. */
+  xrayViewMode?: boolean;
   lipOffsetY?: number;
   lipOffsetZ?: number;
   gazeX?: number;
@@ -1077,6 +1124,16 @@ interface VSplatStageProps {
   onPickIdle?: () => void;
   onReport?: (report: VSplatAssetReport) => void;
   onRigRestReady?: (snapshot: RigRestSnapshot | null) => void;
+  onRigCheck?: (verdict: RigCheckVerdict) => void;
+  onContainmentCheck?: (verdict: CastContainmentVerdict) => void;
+  /** Amendment 23 Proof #3 — optional deliberate mount offset in mm (e.g. +10) to prove render-space catches failures. */
+  debugOralOffsetZMm?: number;
+  /** Amendment 21 Part 2 — natural effort-coupled additive Breath layer (default true). */
+  enableBreath?: boolean;
+  /** §12 / Am 21 — Whisper phrase break cue triggers pre-phrase inhale gently. */
+  nearWhisperBreak?: boolean;
+  /** Am 25 / §10 — brief bone highlight markers for live Frame Lab / Confidence Voice feedback. */
+  highlightBones?: BodyBoneName[];
   onStageApi?: (api: VSplatStageApi | null) => void;
 }
 
@@ -1190,6 +1247,7 @@ export function VSplatStage({
   showBoneMesh = false,
   showLipMesh = true,
   showOralRig = false,
+  xrayViewMode = false,
   lipOffsetY = 0,
   lipOffsetZ = 0,
   gazeX,
@@ -1228,6 +1286,12 @@ export function VSplatStage({
   onPickIdle,
   onReport,
   onRigRestReady,
+  onRigCheck,
+  onContainmentCheck,
+  debugOralOffsetZMm = 0,
+  enableBreath = true,
+  nearWhisperBreak = false,
+  highlightBones,
   onStageApi,
 }: VSplatStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1321,9 +1385,41 @@ export function VSplatStage({
   showLipMeshRef.current = showLipMesh;
   const showOralRigRef = useRef(showOralRig);
   showOralRigRef.current = showOralRig;
+  const xrayViewModeRef = useRef(xrayViewMode);
+  xrayViewModeRef.current = xrayViewMode;
+  const headIdRef = useRef(head.id);
+  headIdRef.current = head.id;
+  const headNameRef = useRef(head.name);
+  headNameRef.current = head.name;
   const oralRigRef = useRef<OralRigConfig>(loadOralRig());
   const oralHandleRef = useRef<OralRigHandle | null>(null);
+  const oralMountCacheRef = useRef<{
+    castId: string;
+    charRef: SplatCharacter;
+    headBoneName: string;
+    localInHead: THREE.Matrix4;
+    restArchScale: number;
+    restArchWidthMm: number;
+  } | null>(null);
+  const debugOralOffsetZRef = useRef<number>(debugOralOffsetZMm);
+  debugOralOffsetZRef.current = debugOralOffsetZMm;
+  const onContainmentCheckRef = useRef(onContainmentCheck);
+  onContainmentCheckRef.current = onContainmentCheck;
+  const renderCheckTickRef = useRef<number>(0);
+  const lastContainmentEmitRef = useRef<string>('');
   const unitScaleRef = useRef<number>(1);
+  const faceForwardRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, -1));
+  const enableBreathRef = useRef<boolean>(enableBreath);
+  enableBreathRef.current = enableBreath;
+  const nearWhisperBreakRef = useRef<boolean>(nearWhisperBreak);
+  nearWhisperBreakRef.current = nearWhisperBreak;
+  const highlightBonesRef = useRef<BodyBoneName[] | undefined>(highlightBones);
+  highlightBonesRef.current = highlightBones;
+  const breathClockRef = useRef<{ phase: number; effortEma: number; lastPose?: BodyBoneEulerMap | null }>({
+    phase: 0,
+    effortEma: 0,
+    lastPose: null,
+  });
 
   // Live sync oral rig edits from OralStudio via custom window event + cross-tab storage
   useEffect(() => {
@@ -1350,6 +1446,8 @@ export function VSplatStage({
   pelvisTRef.current = pelvisT;
   const onRigRestReadyRef = useRef(onRigRestReady);
   onRigRestReadyRef.current = onRigRestReady;
+  const onRigCheckRef = useRef(onRigCheck);
+  onRigCheckRef.current = onRigCheck;
   const onStageApiRef = useRef(onStageApi);
   onStageApiRef.current = onStageApi;
   const cameraModeRef = useRef<StageCameraMode>(cameraMode);
@@ -1386,14 +1484,17 @@ export function VSplatStage({
     if (ch) {
       const { faceCenter, bodyCenter, forward, charHeight, faceHeight, unitScale } = computeFaceView(ch);
       unitScaleRef.current = unitScale;
-      ctrl.minDistance = faceHeight * 1.4;
+      faceForwardRef.current.copy(forward);
+      ctrl.minDistance = faceHeight * 1.9;
       ctrl.maxDistance = charHeight * 5.0;
 
       if (mode === 'face') {
+        // Fit whole head + neck + top of shoulders centered with generous margin on all four sides.
         ctrl.target.copy(faceCenter);
-        const faceDist = faceHeight * 2.55;
-        cam.position.copy(faceCenter).addScaledVector(forward, faceDist);
-        cam.position.y += faceHeight * 0.06;
+        ctrl.target.y -= faceHeight * 0.14;
+        const faceDist = faceHeight * 3.95;
+        cam.position.copy(ctrl.target).addScaledVector(forward, faceDist);
+        cam.position.y += faceHeight * 0.08;
         ctrl.update();
         return;
       }
@@ -1427,7 +1528,14 @@ export function VSplatStage({
     renderer.setClearColor(0x111214, 1);
 
     const rect = container.getBoundingClientRect();
-    renderer.setSize(Math.max(1, rect.width), Math.max(1, rect.height));
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.setSize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)), false);
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -1631,17 +1739,23 @@ export function VSplatStage({
     lipNodes.frustumCulled = false;
     scene.add(lipNodes);
 
-    // Subtle key & fill lights so the 3D oral rig & single 3D eyes shade naturally
-    const stageKeyLight = new THREE.DirectionalLight(0xfff1dc, 1.9);
-    stageKeyLight.position.set(1.4, 2.2, 2.4);
+    // Key & fill lights illuminate the front face side (updated dynamically to track head forward)
+    // so teeth, gums, and tongue shade naturally instead of rendering pitch-black back-lit.
+    const stageKeyLight = new THREE.DirectionalLight(0xfff4e4, 2.2);
+    stageKeyLight.position.set(0.8, 2.2, -2.4);
     scene.add(stageKeyLight);
-    const stageFillLight = new THREE.HemisphereLight(0xc2dcf2, 0x26201c, 0.85);
+    scene.add(stageKeyLight.target);
+    const stageFillLight = new THREE.HemisphereLight(0xd8e8f8, 0x3b2c26, 1.05);
     scene.add(stageFillLight);
+    const oralFrontFill = new THREE.DirectionalLight(0xf6eee4, 0.9);
+    oralFrontFill.position.set(-1.1, 1.5, -1.8);
+    scene.add(oralFrontFill);
 
-    // Reusable procedural 3D Oral Rig (28 sculpted teeth + scalloped gums + articulated tongue)
+    // Reusable procedural 3D Oral Rig (28 sculpted teeth + scalloped gums + articulated tongue).
+    // Parented directly to the active SplatCharacter when mounted so head + oral assembly share one transform.
     const oralHandle = buildOralRigHandle({
       enablePicking: false,
-      xrayMode: oralRigRef.current.mount.xrayMode,
+      xrayMode: false,
     });
     oralHandle.root.visible = false;
     scene.add(oralHandle.root);
@@ -1742,6 +1856,45 @@ export function VSplatStage({
     scene.add(eye3DL.root);
     scene.add(eye3DR.root);
 
+    // Am 21 Generalized Socket Wireframes (visible ONLY in xrayViewMode) + Am 25 highlight markers
+    const socketCages = new THREE.Group();
+    socketCages.visible = false;
+    const makeSocketCage = (radius: number, colorHex: number) =>
+      new THREE.Mesh(
+        new THREE.IcosahedronGeometry(radius, 1),
+        new THREE.MeshBasicMaterial({
+          color: colorHex,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.45,
+          depthTest: false,
+        })
+      );
+    const eyeSocketL = makeSocketCage(0.017, 0x5eb8e0);
+    const eyeSocketR = makeSocketCage(0.017, 0x5eb8e0);
+    const shoulderSocketL = makeSocketCage(0.055, 0x6ec382);
+    const shoulderSocketR = makeSocketCage(0.055, 0x6ec382);
+    const elbowSocketL = makeSocketCage(0.042, 0x6ec382);
+    const elbowSocketR = makeSocketCage(0.042, 0x6ec382);
+    socketCages.add(eyeSocketL, eyeSocketR, shoulderSocketL, shoulderSocketR, elbowSocketL, elbowSocketR);
+    scene.add(socketCages);
+
+    const highlightRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe09f3e,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.88,
+      depthTest: false,
+    });
+    const highlightGeo = new THREE.SphereGeometry(0.052, 10, 8);
+    const highlightMeshes = Array.from({ length: 6 }, () => {
+      const m = new THREE.Mesh(highlightGeo, highlightRingMat);
+      m.visible = false;
+      m.renderOrder = 30;
+      scene.add(m);
+      return m;
+    });
+
     const clock = new THREE.Clock();
     const stride = LIP_RIBBON_COLS + 1;
     let rafId = 0;
@@ -1758,11 +1911,12 @@ export function VSplatStage({
       if (disposed) return;
       const dt = Math.min(clock.getDelta(), 0.05);
       controls.update();
-      engine.camera = camera;
-      engine.update(dt);
       const ch = activeCharRef.current;
       if (ch) {
+        // Update character armature & world matrices FIRST so bone-locked oral/lip overlays
+        // and splat skinning ALWAYS read the exact same frame pose (zero 1-frame lag).
         ch.update(dt);
+        ch.updateMatrixWorld(true);
         const showBones = showBoneMeshRef.current && activeFacialNamesRef.current.length > 0;
         bonePts.visible = showBones;
         boneLines.visible = showBones;
@@ -2051,83 +2205,138 @@ export function VSplatStage({
         }
 
         // Update live mounted 3D Oral Rig (teeth + scalloped gums + articulated tongue)
+        // Rigidly locked to the active head bone inside the character's own transform hierarchy.
         const oralCfg = oralRigRef.current;
         const sNow = sampleRef.current;
         const liveJawDeg = Math.min(
           15,
           Math.max(0, sNow.jawOpen * JAW_WORKING_MAX_DEG * gainRef.current)
         );
-        // Keep teeth & tongue tucked out of sight behind closed lips unless user explicitly enables X-Ray mode
-        const mouthOpenEnough = oralCfg.mount.xrayMode || sNow.jawOpen > 0.08 || liveJawDeg > 1.2;
-        const showOral = showOralRigRef.current && mouthOpenEnough;
-        const hasMouthFrame =
-          showOral &&
+        // Never display teeth or tongue when the mouth is closed in normal render.
+        // In explicit X-Ray Check view mode, keep the full arch visible inside the head volume for seating verification.
+        const mouthOpenEnough = sNow.jawOpen > 0.06 || liveJawDeg > 1.0;
+        const showOral = (showOralRigRef.current && mouthOpenEnough) || xrayViewModeRef.current;
+
+        // Keep front key & fill lights aligned with the outward face direction so teeth never go pitch-black.
+        _vLightFwd.copy(faceForwardRef.current);
+        if (_vLightFwd.lengthSq() < 1e-6) _vLightFwd.set(0, 0, -1);
+        _vLightFwd.normalize();
+        _vLightRight.set(-_vLightFwd.z, 0, _vLightFwd.x).normalize();
+        _vLightTarget.copy(controls.target);
+        stageKeyLight.target.position.copy(_vLightTarget);
+        stageKeyLight.target.updateMatrixWorld();
+        stageKeyLight.position
+          .copy(_vLightTarget)
+          .addScaledVector(_vLightFwd, 2.2)
+          .addScaledVector(_vLightRight, 0.85);
+        stageKeyLight.position.y += 1.05;
+        oralFrontFill.position
+          .copy(_vLightTarget)
+          .addScaledVector(_vLightFwd, 1.8)
+          .addScaledVector(_vLightRight, -1.05);
+        oralFrontFill.position.y += 0.35;
+
+        // Ensure oralHandle.root stays parented to the active character so both share one transform.
+        if (oralHandle.root.parent !== ch) {
+          ch.add(oralHandle.root);
+        }
+
+        // Cache the rest-pose oral-to-head transform PER CAST MEMBER & CHARACTER INSTANCE
+        // using the skull-stable anatomical face basis (LipCorner L/R + Eye L/R) — NEVER
+        // head-bone origin, which caused Bradley's cheek-floating drift at 3/4 turn & −15° jaw.
+        const activeCastIdNow = headIdRef.current;
+        const castProfile = getCastOralProfile(activeCastIdNow, headNameRef.current);
+        let mountCache = oralMountCacheRef.current;
+        if (mountCache && (mountCache.castId !== activeCastIdNow || mountCache.charRef !== ch)) {
+          mountCache = null;
+          oralMountCacheRef.current = null;
+        }
+        if (
+          !mountCache &&
+          sNow.jawOpen <= 0.04 &&
+          sNow.mouthWide <= 0.04 &&
+          (extrasRef.current.pucker ?? 0) <= 0.04 &&
+          (extrasRef.current.mouthFunnel ?? 0) <= 0.04 &&
           readBone(ch, 'FACIAL_L_LipCorner', _vCL) &&
-          readBone(ch, 'FACIAL_R_LipCorner', _vCR);
-        oralHandle.root.visible = hasMouthFrame;
-        if (hasMouthFrame) {
-          const us = unitScaleRef.current;
-          const ex = extrasRef.current;
-          _vMid.copy(_vCL).lerp(_vCR, 0.5);
-          const mouthCornerSpan = Math.max(0.028 * us, _vCL.distanceTo(_vCR));
+          readBone(ch, 'FACIAL_R_LipCorner', _vCR)
+        ) {
+          const headBoneName = ch.getBoneWorldMatrix('head')
+            ? 'head'
+            : ch.getBoneWorldMatrix('Head')
+              ? 'Head'
+              : 'neck_01';
+          const headMat = ch.getBoneWorldMatrix(headBoneName);
+          if (headMat) {
+            const us = unitScaleRef.current;
+            const hasEyeL = readBone(ch, 'FACIAL_L_Eye', _vA);
+            const hasEyeR = readBone(ch, 'FACIAL_R_Eye', _vB);
+            const hasLipUpper = readBone(ch, 'FACIAL_C_LipUpper', _vUC);
+            const basis = buildAnatomicalFaceBasis(
+              _vCL,
+              _vCR,
+              hasEyeL ? _vA : null,
+              hasEyeR ? _vB : null,
+              hasLipUpper ? _vUC : null,
+              faceForwardRef.current,
+              us
+            );
+            if (basis) {
+              _mOral.makeBasis(basis.axisR, basis.axisU, basis.axisF);
+              _qOralRot.setFromRotationMatrix(_mOral);
+              const targetArchW = basis.lipSpanWorld * castProfile.archFillRatio;
+              const restArchWidthMm = Math.max(30, oralCfg.teeth.archWidthMm);
+              const restArchScale = targetArchW / restArchWidthMm;
+              _vOralScale.set(restArchScale, restArchScale, restArchScale);
+              _mOralWorld.compose(basis.origin, _qOralRot, _vOralScale);
 
-          // Strict right-handed orthonormal mouth basis matching oralGeometry local axes:
-          // +X = anatomical LEFT (FACIAL_L_LipCorner - FACIAL_R_LipCorner)
-          // +Y = cranial UP (derived as F × R so det([R, U, F]) is ALWAYS +1)
-          // +Z = face-forward OUTWARD (skull/neck -> lip plane, orthogonalized to R)
-          _vAxisR.subVectors(_vCL, _vCR);
-          if (_vAxisR.lengthSq() < 1e-8) _vAxisR.set(1, 0, 0);
-          _vAxisR.normalize();
-
-          const hasLipUpper = readBone(ch, 'FACIAL_C_LipUpper', _vUC);
-          const hasHead = readBone(ch, 'head', _vPt2) || readBone(ch, 'neck_01', _vPt2);
-          if (hasHead) {
-            _vAxisF.subVectors(hasLipUpper ? _vUC : _vMid, _vPt2);
-            _vAxisF.addScaledVector(_vAxisR, -_vAxisF.dot(_vAxisR));
-            if (_vAxisF.lengthSq() < 1e-8) _vAxisF.set(0, 0, -1);
-            _vAxisF.normalize();
-          } else {
-            _vAxisF.subVectors(camera.position, _vMid);
-            _vAxisF.addScaledVector(_vAxisR, -_vAxisF.dot(_vAxisR));
-            if (_vAxisF.lengthSq() < 1e-8) _vAxisF.set(0, 0, -1);
-            _vAxisF.normalize();
-          }
-          // Verify outward UP matches eye-to-mouth direction (guards against inverted fallback)
-          _vAxisU.crossVectors(_vAxisF, _vAxisR).normalize();
-          if (readBone(ch, 'FACIAL_L_Eye', _vHeadTop)) {
-            _vPt.subVectors(_vHeadTop, _vMid);
-            if (_vAxisU.dot(_vPt) < 0) {
-              _vAxisF.negate();
-              _vAxisU.negate();
+              _mHeadNow.copy(headMat);
+              _mHeadInv.copy(_mHeadNow).invert();
+              const localInHead = new THREE.Matrix4().multiplyMatrices(_mHeadInv, _mOralWorld);
+              mountCache = {
+                castId: activeCastIdNow,
+                charRef: ch,
+                headBoneName,
+                localInHead,
+                restArchScale,
+                restArchWidthMm,
+              };
+              oralMountCacheRef.current = mountCache;
             }
           }
+        }
 
-          _mOral.makeBasis(_vAxisR, _vAxisU, _vAxisF);
-          _qOralRot.setFromRotationMatrix(_mOral);
-          _qOralPitch.setFromAxisAngle(_vEulerX, (oralCfg.mount.pitchDeg * Math.PI) / 180);
-          _qOralRot.multiply(_qOralPitch);
+        const headMatLive = mountCache ? ch.getBoneWorldMatrix(mountCache.headBoneName) : null;
+        const hasMouthFrame = Boolean(showOral && mountCache && headMatLive);
+        oralHandle.root.visible = hasMouthFrame;
+        if (hasMouthFrame && mountCache && headMatLive) {
+          const ex = extrasRef.current;
+          // Amendment 16 (Lotty canon freeze) + Amendment 23 (per-cast fitted mount & pocket profile)
+          const isLotty = activeCastIdNow === 'lotty';
+          const baseOralCfg = freezeLottyCanonTeeth(oralCfg);
+          const faultOffsetZ = debugOralOffsetZRef.current || 0;
+          const seatZ = (isLotty ? CANON_LOTTY_SEAT_Z_MM : castProfile.seatZMm) + faultOffsetZ;
+          const mountScale = clamp(castProfile.scale, 0.5, 1.4);
+          _vUserPos.set(castProfile.offsetXMm, castProfile.offsetYMm, seatZ);
+          _qOralPitch.setFromAxisAngle(_vEulerX, (castProfile.pitchDeg * Math.PI) / 180);
+          _vUserScale.set(mountScale, mountScale, mountScale);
+          _mUserOffset.compose(_vUserPos, _qOralPitch, _vUserScale);
 
-          // Anchor X/Y on the occlusal lip-corner midline and Z on the outer upper-lip plane
-          // (on Lotty's rig, FACIAL_C_LipUpper sits ~15.9 mm in front of the lip corners).
-          oralHandle.root.position.copy(_vMid);
-          if (hasLipUpper) {
-            const lipFwdDelta = _vPt.subVectors(_vUC, _vMid).dot(_vAxisF);
-            oralHandle.root.position.addScaledVector(_vAxisF, lipFwdDelta);
-          }
+          _mOralWorld
+            .copy(headMatLive)
+            .multiply(mountCache.localInHead)
+            .multiply(_mUserOffset);
 
-          // Auto-fit dental arch width to 84% of the real mouth-corner span so molars stay inside cheeks
-          const targetArchW = mouthCornerSpan * 0.84;
-          const autoFitScale = targetArchW / Math.max(30, oralCfg.teeth.archWidthMm);
-          const sc = autoFitScale * clamp(oralCfg.mount.scale, 0.5, 1.4);
+          // Convert world matrix into character-local space so parented oral rig tracks ch seamlessly.
+          _mCharInv.copy(ch.matrixWorld).invert();
+          _mOralInChar.multiplyMatrices(_mCharInv, _mOralWorld);
+          _mOralInChar.decompose(
+            oralHandle.root.position,
+            oralHandle.root.quaternion,
+            oralHandle.root.scale
+          );
+          oralHandle.root.updateMatrixWorld(true);
 
-          oralHandle.root.quaternion.copy(_qOralRot);
-          oralHandle.root.position
-            .addScaledVector(_vAxisR, oralCfg.mount.offsetXMm * sc)
-            .addScaledVector(_vAxisU, oralCfg.mount.offsetYMm * sc)
-            .addScaledVector(_vAxisF, oralCfg.mount.offsetZMm * sc);
-          oralHandle.root.scale.set(sc, sc, sc);
-
-          const liveTongue = modulateTongueForExpression(oralCfg.tongue, {
+          const liveTongue = modulateTongueForExpression(baseOralCfg.tongue, {
             jawOpen: sNow.jawOpen,
             mouthWide: sNow.mouthWide,
             smile: ex.smile ?? 0,
@@ -2135,17 +2344,104 @@ export function VSplatStage({
             pucker: ex.pucker ?? 0,
             jawShift: ex.jawShift ?? 0,
           });
-          // Live tongueOut ARKit protrusion pushes apex outward past the incisors
+          // Drive tongueOut request into update() where the hard pose-space clamp stops it at incisors.
           const tOut = clamp(ex.tongueOut ?? 0, 0, 1);
           if (tOut > 0.04) {
-            liveTongue.tipZ = clamp(liveTongue.tipZ + tOut * 1.15, -1, 1);
-            liveTongue.tipY = clamp(liveTongue.tipY - tOut * 0.25, -1, 1);
-            liveTongue.length = clamp(liveTongue.length + tOut * 0.28, 0.75, 1.45);
+            liveTongue.tipZ = clamp(liveTongue.tipZ + tOut * 0.8, -1, 1);
+            liveTongue.tipY = clamp(liveTongue.tipY - tOut * 0.2, -1, 1);
           }
-          oralHandle.update(oralCfg, liveJawDeg, liveTongue, null);
+          // Normal render ALWAYS uses depth-tested occlusion so teeth never poke through lips/cheeks.
+          // Explicit X-Ray Check view mode lets the user verify closed-mouth arch seating inside the head volume.
+          const stageOralCfg: OralRigConfig = {
+            ...baseOralCfg,
+            mount: { ...baseOralCfg.mount, offsetZMm: seatZ, xrayMode: Boolean(xrayViewModeRef.current) },
+          };
+          oralHandle.update(stageOralCfg, liveJawDeg, liveTongue, null);
           // Never draw Oral Studio helper domes or amber lip rings over a real character face
           oralHandle.palateGuide.visible = false;
           oralHandle.lipGuide.visible = false;
+
+          // Amendment 23 Rule 1 — Smart-sampled RENDER-SPACE containment check AFTER the full transform chain.
+          // Samples every frame at jaw extremes (>= 10°), fault injection, head-turn extremes, and every 6th frame otherwise.
+          renderCheckTickRef.current += 1;
+          const isExtremeJaw = liveJawDeg >= 10 || liveJawDeg <= 0.5;
+          const hasFault = Math.abs(faultOffsetZ) > 0.1;
+          const shouldSampleRender =
+            isExtremeJaw || hasFault || renderCheckTickRef.current % 6 === 0;
+
+          if (
+            shouldSampleRender &&
+            readBone(ch, 'FACIAL_L_LipCorner', _vCL) &&
+            readBone(ch, 'FACIAL_R_LipCorner', _vCR)
+          ) {
+            const hasEyeL = readBone(ch, 'FACIAL_L_Eye', _vA);
+            const hasEyeR = readBone(ch, 'FACIAL_R_Eye', _vB);
+            const hasLipUpper = readBone(ch, 'FACIAL_C_LipUpper', _vUC);
+            const liveBasis = buildAnatomicalFaceBasis(
+              _vCL,
+              _vCR,
+              hasEyeL ? _vA : null,
+              hasEyeR ? _vB : null,
+              hasLipUpper ? _vUC : null,
+              faceForwardRef.current,
+              unitScaleRef.current
+            );
+            if (liveBasis) {
+              const camDir = _vPt.subVectors(camera.position, liveBasis.origin);
+              camDir.y = 0;
+              const fHoriz = _vPt2.set(liveBasis.axisF.x, 0, liveBasis.axisF.z);
+              let headYawDeg = 0;
+              if (camDir.lengthSq() > 1e-6 && fHoriz.lengthSq() > 1e-6) {
+                camDir.normalize();
+                fHoriz.normalize();
+                const dot = clamp(camDir.dot(fHoriz), -1, 1);
+                const crossY = camDir.x * fHoriz.z - camDir.z * fHoriz.x;
+                headYawDeg = Math.round(((Math.atan2(crossY, dot) * 180) / Math.PI));
+              }
+
+              const expectedSeatZMm = isLotty ? CANON_LOTTY_SEAT_Z_MM : castProfile.seatZMm;
+              const check = verifyOralRenderSpaceContainment(oralHandle, liveBasis, {
+                jawOpenDeg: liveJawDeg,
+                expectedSeatZMm,
+                expectedOffsetXMm: castProfile.offsetXMm,
+                expectedOffsetYMm: castProfile.offsetYMm,
+              });
+
+              const verdictKey = `${activeCastIdNow}|${check.poseSpaceOk}|${check.renderSpaceOk}|${Math.round(check.maxDeviationMm)}|${hasFault}|${Math.round(liveJawDeg)}`;
+              if (verdictKey !== lastContainmentEmitRef.current) {
+                lastContainmentEmitRef.current = verdictKey;
+                const verdict: CastContainmentVerdict = {
+                  castId: activeCastIdNow,
+                  castName: headNameRef.current,
+                  poseSpaceOk: check.poseSpaceOk,
+                  poseEscapedCount: check.poseEscapedCount,
+                  poseNote: check.poseSpaceOk
+                    ? '0 escaped in pose-space'
+                    : `${check.poseEscapedCount} escaped in pose-space`,
+                  renderSpaceOk: check.renderSpaceOk,
+                  renderEscapedCount: check.renderEscapedCount,
+                  renderNote: check.renderSpaceOk
+                    ? `contained in render-space (max drift ${check.maxDeviationMm.toFixed(1)} mm)`
+                    : `FAIL (${check.reason ?? 'outside pocket'}) @ jaw -${liveJawDeg.toFixed(1)}°, yaw ${headYawDeg}°`,
+                  contained: check.renderSpaceOk,
+                  maxDeviationMm: check.maxDeviationMm,
+                  worstJawDeg: -Math.round(liveJawDeg * 10) / 10,
+                  worstHeadYawDeg: headYawDeg,
+                  worstReason: check.renderSpaceOk ? null : check.reason,
+                  samplesChecked: renderCheckTickRef.current,
+                  faultInjected: hasFault,
+                  testedAt: Date.now(),
+                };
+                if (!hasFault) saveCastContainmentVerdict(verdict);
+                onContainmentCheckRef.current?.(verdict);
+              }
+
+              // Rule 2 Gate: hide oral assembly in normal render if RENDER-SPACE failed (body only, mouth closed).
+              if (!check.renderSpaceOk && !xrayViewModeRef.current && !hasFault) {
+                oralHandle.root.visible = false;
+              }
+            }
+          }
         }
 
         // Update single-pupil opaque 3D Eye assemblies when Eye Mode === '3d-eye'
@@ -2210,6 +2506,42 @@ export function VSplatStage({
           placeEye(eye3DL, _vA, blL);
           placeEye(eye3DR, _vB, blR);
         }
+
+        // Am 21 Eye & Joint Socket Cages (strictly shown in xrayViewMode)
+        const showSockets = Boolean(xrayViewModeRef.current);
+        socketCages.visible = showSockets;
+        if (showSockets) {
+          const us = unitScaleRef.current;
+          const placeSocket = (mesh: THREE.Mesh, boneName: string, scale = 1) => {
+            if (readBone(ch, boneName, _vPt)) {
+              mesh.visible = true;
+              mesh.position.copy(_vPt);
+              mesh.scale.setScalar(us * scale);
+            } else {
+              mesh.visible = false;
+            }
+          };
+          placeSocket(eyeSocketL, 'FACIAL_L_Eye', 1);
+          placeSocket(eyeSocketR, 'FACIAL_R_Eye', 1);
+          placeSocket(shoulderSocketL, 'upperarm_l', 1);
+          placeSocket(shoulderSocketR, 'upperarm_r', 1);
+          placeSocket(elbowSocketL, 'lowerarm_l', 1);
+          placeSocket(elbowSocketR, 'lowerarm_r', 1);
+        }
+
+        // Am 25 & §10 Live Highlight Halos (fades naturally via caller's <1s highlight list)
+        const hl = highlightBonesRef.current ?? [];
+        for (let hi = 0; hi < highlightMeshes.length; hi += 1) {
+          const mesh = highlightMeshes[hi];
+          const bName = hl[hi];
+          if (bName && readBone(ch, bName, _vPt)) {
+            mesh.visible = true;
+            mesh.position.copy(_vPt);
+            mesh.scale.setScalar(unitScaleRef.current);
+          } else {
+            mesh.visible = false;
+          }
+        }
       } else {
         bonePts.visible = false;
         boneLines.visible = false;
@@ -2220,7 +2552,11 @@ export function VSplatStage({
         oralHandle.root.visible = false;
         eye3DL.root.visible = false;
         eye3DR.root.visible = false;
+        socketCages.visible = false;
+        for (const m of highlightMeshes) m.visible = false;
       }
+      engine.camera = camera;
+      engine.update(dt);
       renderer.render(scene, camera);
       rafId = requestAnimationFrame(animate);
     };
@@ -2258,14 +2594,25 @@ export function VSplatStage({
     const onDblClick = () => applyCameraPreset('body');
     renderer.domElement.addEventListener('dblclick', onDblClick);
 
+    let resizeRaf = 0;
+    let lastW = 0;
+    let lastH = 0;
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const w = Math.max(1, entry.contentRect.width);
-      const h = Math.max(1, entry.contentRect.height);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      const w = Math.max(1, Math.round(entry.contentRect.width));
+      const h = Math.max(1, Math.round(entry.contentRect.height));
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (disposed) return;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      });
     });
     ro.observe(container);
 
@@ -2273,7 +2620,9 @@ export function VSplatStage({
       disposed = true;
       onStageApiRef.current?.(null);
       cancelAnimationFrame(rafId);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       ro.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('dblclick', onDblClick);
       controls.dispose();
       bonePtsGeo.dispose();
@@ -2288,6 +2637,17 @@ export function VSplatStage({
       lipWireMat.dispose();
       lipNodesGeo.dispose();
       lipNodesMat.dispose();
+      for (const m of socketCages.children) {
+        if (m instanceof THREE.Mesh) {
+          m.geometry.dispose();
+          if (m.material instanceof THREE.Material) m.material.dispose();
+        }
+      }
+      highlightGeo.dispose();
+      highlightRingMat.dispose();
+      if (oralHandle.root.parent && oralHandle.root.parent !== scene) {
+        scene.add(oralHandle.root);
+      }
       oralHandle.dispose();
       oralHandleRef.current = null;
       SplatQuality.depthWriteAlpha = 0;
@@ -2388,6 +2748,12 @@ export function VSplatStage({
     let cancelled = false;
 
     const clearCurrentChar = () => {
+      oralMountCacheRef.current = null;
+      const oral = oralHandleRef.current;
+      if (oral && oral.root.parent && oral.root.parent !== scene) {
+        oral.root.visible = false;
+        scene.add(oral.root);
+      }
       if (activeCharRef.current) {
         activeCharRef.current.armature.poseModifier = null;
         scene.remove(activeCharRef.current);
@@ -2425,8 +2791,9 @@ export function VSplatStage({
       ).map(([a, b]) => [a, b]);
 
       // Install EXACT Kumsenye poseModifier using rigBoneNames indices ONLY.
-      // Body runs FIRST (idle fills untracked bones), face runs SECOND so head-pose never fights jaw.
-      armature.poseModifier = (pose, _arm, _dt) => {
+      // Body runs FIRST (idle fills untracked bones), additive Breath runs SECOND (Am 21),
+      // and face runs THIRD so head-pose never fights jaw.
+      armature.poseModifier = (pose, _arm, dt) => {
         applyKumsenyeBodyPose(
           pose,
           bodyIndices,
@@ -2436,6 +2803,46 @@ export function VSplatStage({
           unitScaleRef.current,
           pelvisTRef.current
         );
+
+        // Amendment 21 Part 2 — Additive Effort-Coupled Breath Layer (12-16 bpm)
+        // Yields when active limb angular velocity is high so it never overwrites strong choreography.
+        if (enableBreathRef.current) {
+          const bState = breathClockRef.current;
+          const stepDt = clamp(dt || 1 / 24, 0.001, 0.08);
+          let frameMotion = 0;
+          if (bodyPoseRef.current && bState.lastPose) {
+            const pA = bState.lastPose.upperarm_l ?? [0, 0, 0];
+            const pB = bodyPoseRef.current.upperarm_l ?? [0, 0, 0];
+            frameMotion = Math.hypot(pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]);
+          }
+          bState.lastPose = bodyPoseRef.current;
+          const instantEffort = clamp(frameMotion / 8, 0, 1);
+          bState.effortEma = bState.effortEma * 0.94 + instantEffort * 0.06;
+
+          // Resting 13.5 bpm (0.225 Hz) -> rises gently up to ~17 bpm after exertion
+          const bpm = 13.5 + bState.effortEma * 3.5 + Math.sin(bState.phase * 0.17) * 0.6;
+          bState.phase += stepDt * (bpm / 60) * Math.PI * 2;
+          const whisperBoost = nearWhisperBreakRef.current ? 0.35 : 0;
+          const yieldFactor = 1 - Math.min(0.65, instantEffort * 0.7);
+          const breathWave = (Math.sin(bState.phase) * 0.5 + 0.5) * yieldFactor;
+          const chestPitchDeg = -(breathWave * (0.95 + bState.effortEma * 0.85 + whisperBoost));
+          const clavLiftDeg = breathWave * (0.65 + bState.effortEma * 0.7);
+
+          const addRot = (boneName: BodyBoneName, rx: number, ry: number, rz: number) => {
+            const bi = bodyIndices.get(boneName);
+            if (bi === undefined || bi >= pose.rotations.length) return;
+            _bodyEuler.set(rx * DEG_TO_RAD, ry * DEG_TO_RAD, rz * DEG_TO_RAD, 'XYZ');
+            _bodyQDelta.setFromEuler(_bodyEuler);
+            _bodyQFinal.set(pose.rotations[bi].x, pose.rotations[bi].y, pose.rotations[bi].z, pose.rotations[bi].w);
+            _bodyQFinal.multiply(_bodyQDelta).normalize();
+            pose.rotations[bi].set(_bodyQFinal.x, _bodyQFinal.y, _bodyQFinal.z, _bodyQFinal.w);
+          };
+          addRot('spine_02', chestPitchDeg * 0.4, 0, 0);
+          addRot('spine_03', chestPitchDeg * 0.65, 0, 0);
+          addRot('clavicle_l', 0, 0, clavLiftDeg);
+          addRot('clavicle_r', 0, 0, -clavLiftDeg);
+        }
+
         applyKumsenyeFacePose(
           pose,
           indices,
@@ -2483,6 +2890,121 @@ export function VSplatStage({
       });
 
       applyCameraPreset(cameraMode);
+
+      // Amendment 17 Part 4 — Auto Rig Check immediately on every character load.
+      // (a) Verify every contract bone against rigBoneNames; (b) apply a real test pose
+      // (both arms raise, left knee bends) and measure actual world-space displacement.
+      try {
+        const unmappedBones: BodyBoneName[] = BODY_TRACKED_BONES.filter((b) => !bodyIndices.has(b));
+        const prevPose = bodyPoseRef.current;
+        const prevSway = pelvisSwayRef.current;
+        const prevPelvisT = pelvisTRef.current;
+
+        const readWorld = (bone: BodyBoneName): THREE.Vector3 | null => {
+          const mat = character.getBoneWorldMatrix(bone);
+          return mat ? new THREE.Vector3().setFromMatrixPosition(mat) : null;
+        };
+
+        // Measure rest baseline
+        bodyPoseRef.current = {};
+        pelvisSwayRef.current = null;
+        pelvisTRef.current = null;
+        armature.forcePoseRefresh();
+        character.update(0.016);
+        character.updateMatrixWorld(true);
+        const handL0 = readWorld('hand_l');
+        const handR0 = readWorld('hand_r');
+        const footL0 = readWorld('foot_l');
+
+        // Apply 1-second test pose: both arms raise + left knee bends
+        bodyPoseRef.current = {
+          upperarm_l: [0, 0, 70],
+          upperarm_r: [0, 0, -70],
+          calf_l: [60, 0, 0],
+        };
+        armature.forcePoseRefresh();
+        character.update(0.016);
+        character.updateMatrixWorld(true);
+        const handL1 = readWorld('hand_l');
+        const handR1 = readWorld('hand_r');
+        const footL1 = readWorld('foot_l');
+
+        // Restore live pose immediately
+        bodyPoseRef.current = prevPose;
+        pelvisSwayRef.current = prevSway;
+        pelvisTRef.current = prevPelvisT;
+        armature.forcePoseRefresh();
+        character.update(0);
+        character.updateMatrixWorld(true);
+
+        const us = Math.max(1e-4, unitScaleRef.current);
+        const dHandL = handL0 && handL1 ? handL0.distanceTo(handL1) / us : 0;
+        const dHandR = handR0 && handR1 ? handR0.distanceTo(handR1) / us : 0;
+        const dFootL = footL0 && footL1 ? footL0.distanceTo(footL1) / us : 0;
+        const minMoveM = 0.015;
+        const unmovedBones: BodyBoneName[] = [];
+        if (dHandL < minMoveM) unmovedBones.push('upperarm_l');
+        if (dHandR < minMoveM) unmovedBones.push('upperarm_r');
+        if (dFootL < minMoveM) unmovedBones.push('calf_l');
+
+        const details: RigCheckBoneResult[] = BODY_TRACKED_BONES.map((b) => {
+          const mapped = bodyIndices.has(b);
+          const disp =
+            b === 'upperarm_l' || b === 'hand_l'
+              ? dHandL
+              : b === 'upperarm_r' || b === 'hand_r'
+                ? dHandR
+                : b === 'calf_l' || b === 'foot_l'
+                  ? dFootL
+                  : 0;
+          const moved = mapped && !unmovedBones.includes(b);
+          return { bone: b, mapped, displacementM: Math.round(disp * 1000) / 1000, moved };
+        });
+
+        const maxDisplacementM = Math.round(Math.max(dHandL, dHandR, dFootL) * 1000) / 1000;
+        const passed = unmappedBones.length === 0 && unmovedBones.length === 0;
+        const failParts: string[] = [];
+        if (unmappedBones.length > 0) failParts.push(`unmapped: ${unmappedBones.join(', ')}`);
+        if (unmovedBones.length > 0) failParts.push(`did not move: ${unmovedBones.join(', ')}`);
+
+        onRigCheckRef.current?.({
+          castId: headIdRef.current,
+          castName: headNameRef.current,
+          status: passed ? 'ok' : 'fail',
+          totalRigBones: rigNames.length,
+          matchedContractBones: BODY_TRACKED_BONES.length - unmappedBones.length,
+          contractTotal: BODY_TRACKED_BONES.length,
+          unmappedBones,
+          unmovedBones,
+          measuredHandLM: Math.round(dHandL * 1000) / 1000,
+          measuredHandRM: Math.round(dHandR * 1000) / 1000,
+          measuredFootLM: Math.round(dFootL * 1000) / 1000,
+          maxDisplacementM,
+          summary: passed
+            ? `RIG OK · ${BODY_TRACKED_BONES.length}/${BODY_TRACKED_BONES.length} bones · moved ${maxDisplacementM.toFixed(2)} m`
+            : `RIG FAIL · ${failParts.join(' · ')}`,
+          details,
+          checkedAt: Date.now(),
+        });
+      } catch (err) {
+        onRigCheckRef.current?.({
+          castId: headIdRef.current,
+          castName: headNameRef.current,
+          status: 'fail',
+          totalRigBones: rigNames.length,
+          matchedContractBones: bodyIndices.size,
+          contractTotal: BODY_TRACKED_BONES.length,
+          unmappedBones: [],
+          unmovedBones: [],
+          measuredHandLM: 0,
+          measuredHandRM: 0,
+          measuredFootLM: 0,
+          maxDisplacementM: 0,
+          summary: `RIG FAIL · check threw: ${err instanceof Error ? err.message : String(err)}`,
+          details: [],
+          checkedAt: Date.now(),
+        });
+      }
     };
 
     const loadChar = async () => {

@@ -7,6 +7,8 @@ const POSE_MODEL_FULL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 const POSE_MODEL_LITE_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+const HAND_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 // MediaPipe Pose 33-landmark indices
 const LM = {
@@ -74,6 +76,13 @@ export interface LiveBodyPose {
   legVisibility: number;
   landmarks?: PoseLandmarkLike[];
   worldLandmarks?: PoseLandmarkLike[];
+  /** §4e HandLandmarker 21-landmark left/right captures when available. */
+  hands?: {
+    left: PoseLandmarkLike[] | null;
+    right: PoseLandmarkLike[] | null;
+  };
+  /** §4f.1 Secondary estimator ensemble agreement deltas in shoulder widths (33 joints). */
+  ensembleAgreement?: number[];
   /** All detected dancers in multi-person choreography videos (excluding selectedIndex for faint overlay). */
   otherLandmarks?: PoseLandmarkLike[][];
   /** Count of people detected in this frame. */
@@ -780,6 +789,97 @@ export function drawPoseFramingOverlay(
   ctx.restore();
 }
 
+/**
+ * Packs 33 MediaPipe normalized landmarks into compact integer tuples `[x*1000, y*1000, vis*100]`.
+ * Preserves null frames honestly so undetected frames stay blank during playback.
+ */
+export function encodeCompactLandmarks(
+  landmarks: PoseLandmarkLike[] | null | undefined
+): [number, number, number][] | null {
+  if (!landmarks || landmarks.length < 33) return null;
+  return landmarks.slice(0, 33).map((lm) => [
+    Math.round(lm.x * 1000),
+    Math.round(lm.y * 1000),
+    Math.round((lm.visibility ?? 0) * 100),
+  ]);
+}
+
+export function decodeCompactLandmarks(
+  packed: [number, number, number][] | null | undefined
+): PoseLandmarkLike[] | null {
+  if (!packed || packed.length < 33) return null;
+  return packed.map(([x, y, v]) => ({
+    x: x / 1000,
+    y: y / 1000,
+    z: 0,
+    visibility: v / 100,
+  }));
+}
+
+/**
+ * Honest Stream & Scan skeleton renderer (Amendment 14 + §10 Confidence Voice).
+ * Draws strictly the tracker's actual 33-landmark output and pose connections.
+ * When `lowConfidenceJoints` is provided, bones connected to low-confidence / contested
+ * landmarks render in amber (#E09F3E) instead of green so uncertainty is always legible.
+ */
+export function drawTrackedSkeletonOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  landmarks: PoseLandmarkLike[] | null | undefined,
+  framing: BodyFraming = 'full',
+  mirror = false,
+  lowConfidenceJoints?: Set<number>
+): void {
+  ctx.clearRect(0, 0, width, height);
+  if (!landmarks || landmarks.length < 33 || width <= 0 || height <= 0) return;
+
+  const isFull = framing === 'full';
+  const strokeColor = isFull ? 'rgba(110, 195, 130, 0.95)' : 'rgba(224, 159, 62, 0.95)';
+  const amberStroke = 'rgba(224, 159, 62, 0.96)';
+  const jointColor = isFull ? '#6EC382' : '#E09F3E';
+  const px = (i: number) => (mirror ? 1 - landmarks[i].x : landmarks[i].x) * width;
+  const py = (i: number) => landmarks[i].y * height;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Pose connections from MediaPipe's actual detected landmarks
+  for (const [a, b] of POSE_OVERLAY_EDGES) {
+    const la = landmarks[a];
+    const lb = landmarks[b];
+    if (!la || !lb) continue;
+    const va = la.visibility ?? 0;
+    const vb = lb.visibility ?? 0;
+    if (va < 0.35 || vb < 0.35) continue;
+    const lowConf =
+      va < 0.55 ||
+      vb < 0.55 ||
+      Boolean(lowConfidenceJoints && (lowConfidenceJoints.has(a) || lowConfidenceJoints.has(b)));
+    ctx.beginPath();
+    ctx.moveTo(px(a), py(a));
+    ctx.lineTo(px(b), py(b));
+    ctx.strokeStyle = lowConf ? amberStroke : strokeColor;
+    ctx.lineWidth = Math.max(2, Math.min(3.5, width / 220));
+    ctx.stroke();
+  }
+
+  // All 33 detected landmarks (dots drawn only where visibility >= 0.35)
+  const r = Math.max(2.2, Math.min(4, width / 180));
+  for (let i = 0; i < 33; i += 1) {
+    const lm = landmarks[i];
+    const v = lm?.visibility ?? 0;
+    if (!lm || v < 0.35) continue;
+    const lowConf = v < 0.55 || Boolean(lowConfidenceJoints?.has(i));
+    ctx.beginPath();
+    ctx.arc(px(i), py(i), r, 0, Math.PI * 2);
+    ctx.fillStyle = lowConf ? '#E09F3E' : jointColor;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 export interface CreatePoseTrackerOptions {
   /** Number of simultaneous people to detect (1 for solo webcam, 4 for multi-dancer choreography). */
   numPoses?: number;
@@ -948,7 +1048,50 @@ export async function createPoseTracker(
     throw lastErr instanceof Error ? lastErr : new Error('Pose Landmarker failed to load.');
   }
 
+  let secondaryPose: Awaited<ReturnType<VisionModule['PoseLandmarker']['createFromOptions']>> | null = null;
+  let handLandmarker: Awaited<ReturnType<VisionModule['HandLandmarker']['createFromOptions']>> | null = null;
+
+  // §4f.1 Secondary lite pose estimator for real ensemble agreement (non-fatal if offline)
+  try {
+    secondaryPose = await vision.PoseLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: POSE_MODEL_LITE_URL, delegate: 'CPU' },
+      runningMode: 'VIDEO',
+      numPoses: 1,
+      minPoseDetectionConfidence: 0.4,
+      minPosePresenceConfidence: 0.4,
+      minTrackingConfidence: 0.4,
+    });
+  } catch {
+    secondaryPose = null;
+  }
+
+  // §4e HandLandmarker 21-landmark left/right tracker (graceful fallback if asset blocked)
+  try {
+    handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'GPU' },
+      runningMode: 'VIDEO',
+      numHands: 2,
+      minHandDetectionConfidence: 0.38,
+      minHandPresenceConfidence: 0.38,
+      minTrackingConfidence: 0.38,
+    });
+  } catch {
+    try {
+      handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numHands: 2,
+        minHandDetectionConfidence: 0.38,
+        minHandPresenceConfidence: 0.38,
+        minTrackingConfidence: 0.38,
+      });
+    } catch {
+      handLandmarker = null;
+    }
+  }
+
   let lastTimestampMs = -1;
+  let frameCounter = 0;
   const prevSmoothed = new Map<BodyBoneName, THREE.Quaternion>();
   let neutralPelvisRef: { x: number; y: number } | null = null;
   let prevLockedCenter: { x: number; y: number } | null = null;
@@ -959,6 +1102,7 @@ export async function createPoseTracker(
       if (!landmarker || video.readyState < 2) return EMPTY_BODY_POSE;
       const ts = timestampMs > lastTimestampMs ? timestampMs : lastTimestampMs + 1;
       lastTimestampMs = ts;
+      frameCounter += 1;
 
       let res;
       try {
@@ -1004,8 +1148,62 @@ export async function createPoseTracker(
         prevSmoothed,
         neutralPelvisRef
       );
+
+      // §4e HandLandmarker extract (21 landmarks per hand)
+      let handsOut: { left: PoseLandmarkLike[] | null; right: PoseLandmarkLike[] | null } | undefined;
+      if (handLandmarker) {
+        try {
+          const hRes = handLandmarker.detectForVideo(video, ts);
+          const hLms = hRes.landmarks ?? [];
+          const handed = hRes.handednesses ?? [];
+          let left: PoseLandmarkLike[] | null = null;
+          let right: PoseLandmarkLike[] | null = null;
+          for (let hIdx = 0; hIdx < hLms.length; hIdx += 1) {
+            const label = handed[hIdx]?.[0]?.categoryName?.toLowerCase() ?? '';
+            const pts = hLms[hIdx].map((p) => ({ x: p.x, y: p.y, z: p.z, visibility: 1 }));
+            if (label.includes('left')) left = pts;
+            else if (label.includes('right')) right = pts;
+            else if (!left) left = pts;
+            else right = pts;
+          }
+          if (left || right) handsOut = { left, right };
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      // §4f.1 Secondary estimator agreement check (every 2nd frame for smooth speed)
+      let ensembleAgreement: number[] | undefined;
+      if (secondaryPose && frameCounter % 2 === 0) {
+        try {
+          const sRes = secondaryPose.detectForVideo(video, ts);
+          const secLms = sRes.landmarks?.[0];
+          if (secLms && secLms.length >= 33) {
+            const sw = Math.max(
+              0.05,
+              Math.hypot(
+                (normLms[LM.SHOULDER_L]?.x ?? 0) - (normLms[LM.SHOULDER_R]?.x ?? 0),
+                (normLms[LM.SHOULDER_L]?.y ?? 0) - (normLms[LM.SHOULDER_R]?.y ?? 0)
+              )
+            );
+            ensembleAgreement = new Array<number>(33).fill(0);
+            for (let j = 0; j < 33; j += 1) {
+              const p1 = normLms[j];
+              const p2 = secLms[j];
+              if (p1 && p2) {
+                ensembleAgreement[j] = Math.round((Math.hypot(p1.x - p2.x, p1.y - p2.y) / sw) * 1000) / 1000;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
       return {
         ...solved,
+        hands: handsOut,
+        ensembleAgreement,
         otherLandmarks: allNorm.filter((_, idx) => idx !== pickRes.index),
         peopleCount: allNorm.length,
         lockedCenter: pickRes.center,
@@ -1062,10 +1260,14 @@ export async function createPoseTracker(
     close() {
       try {
         landmarker?.close();
+        secondaryPose?.close();
+        handLandmarker?.close();
       } catch {
         // ignore close errors
       }
       landmarker = null;
+      secondaryPose = null;
+      handLandmarker = null;
     },
   };
 }

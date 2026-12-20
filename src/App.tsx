@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, Layers } from 'lucide-react';
+import { BehaviorViewer } from './components/BehaviorViewer';
+import { BlueprintsDrawer } from './components/BlueprintsDrawer';
+import { BrainPanel } from './components/BrainPanel';
+import { CenterStageHome } from './components/CenterStageHome';
 import { DanceBrain } from './components/DanceBrain';
 import { HeadsLibrary } from './components/HeadsLibrary';
 import { MocapStudio } from './components/MocapStudio';
@@ -62,7 +66,7 @@ function loadInitialState(): PersistedState {
 
 export default function App() {
   const initial = loadInitialState();
-  const [tab, setTab] = useState<WorkspaceTab>('mocap');
+  const [tab, setTab] = useState<WorkspaceTab>('home');
   const [scene, setScene] = useState<TimelineScene>(initial.scene);
   const [rigs, setRigs] = useState<RigLibraryEntry[]>(initial.rigs);
   const [landmarkOverrides, setLandmarkOverrides] = useState<Record<string, HeadLandmarks>>(
@@ -79,9 +83,12 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [sharedVsplats, setSharedVsplats] = useState<Record<string, BinaryAsset>>({});
   const [sharedIdle, setSharedIdle] = useState<BinaryAsset | null>(null);
+  const [brainJump, setBrainJump] = useState<{ entryId: string; frameIndex: number; nonce: number } | null>(null);
+  const [blueprintsOpen, setBlueprintsOpen] = useState(false);
 
   const lastTriggeredFrameRef = useRef<number>(-1);
   const toastTimerRef = useRef<number | null>(null);
+  const installerBridgeProbedRef = useRef(false);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -105,18 +112,90 @@ export default function App() {
     }
   }, [scene, rigs, landmarkOverrides]);
 
-  // Load persisted Pinoc .vsplat binaries & standing-idle.glb shared across Mocap + Dance Brain
+  // Load persisted Pinoc .vsplat binaries & standing-idle.glb shared across Mocap + Dance Brain,
+  // then probe local Installer Bridge (http://127.0.0.1:8077/assets/<file>) once for any missing files.
   useEffect(() => {
     let alive = true;
-    loadAllStageAssets().then(({ vsplats, idle }) => {
+    loadAllStageAssets().then(async ({ vsplats, idle }) => {
       if (!alive) return;
       if (Object.keys(vsplats).length > 0) setSharedVsplats(vsplats);
       if (idle) setSharedIdle(idle);
+
+      const vsplatCast = SEED_CAST.filter((c) => c.kind === 'vsplat');
+      const missingCast = vsplatCast.filter((c) => !vsplats[c.id]);
+      const missingIdle = !idle;
+
+      if ((missingCast.length === 0 && !missingIdle) || installerBridgeProbedRef.current) {
+        return;
+      }
+      installerBridgeProbedRef.current = true;
+
+      const BRIDGE_BASE = 'http://127.0.0.1:8077/assets/';
+      const arrivedVSplats: Record<string, BinaryAsset> = {};
+      let arrivedIdle: BinaryAsset | null = null;
+      const arrivedNames: string[] = [];
+      let debugLogged = false;
+
+      for (const member of missingCast) {
+        const fileName = `${member.id}.vsplat`;
+        try {
+          const res = await fetch(`${BRIDGE_BASE}${fileName}`);
+          if (!res.ok) continue;
+          const ct = res.headers.get('content-type') ?? '';
+          if (ct.includes('text/html')) continue;
+          const buffer = await res.arrayBuffer();
+          if (!buffer || buffer.byteLength === 0) continue;
+          const asset: BinaryAsset = { name: fileName, buffer };
+          arrivedVSplats[member.id] = asset;
+          arrivedNames.push(`${fileName} → ${member.id}`);
+          await saveStageVSplat(member.id, asset);
+        } catch (err) {
+          if (!debugLogged) {
+            debugLogged = true;
+            console.debug('[installer-bridge] probe skipped/offline:', err);
+          }
+          return;
+        }
+      }
+
+      if (missingIdle) {
+        const fileName = 'standing-idle.glb';
+        try {
+          const res = await fetch(`${BRIDGE_BASE}${fileName}`);
+          if (res.ok) {
+            const ct = res.headers.get('content-type') ?? '';
+            if (!ct.includes('text/html')) {
+              const buffer = await res.arrayBuffer();
+              if (buffer && buffer.byteLength > 0) {
+                arrivedIdle = { name: fileName, buffer };
+                arrivedNames.push(fileName);
+                await saveStageIdle(arrivedIdle);
+              }
+            }
+          }
+        } catch (err) {
+          if (!debugLogged) {
+            debugLogged = true;
+            console.debug('[installer-bridge] idle probe offline:', err);
+          }
+        }
+      }
+
+      if (!alive) return;
+      if (Object.keys(arrivedVSplats).length > 0) {
+        setSharedVsplats((prev) => ({ ...prev, ...arrivedVSplats }));
+      }
+      if (arrivedIdle) {
+        setSharedIdle(arrivedIdle);
+      }
+      if (arrivedNames.length > 0) {
+        notify(`Saved stage assets: ${arrivedNames.join(', ')}`);
+      }
     });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [notify]);
 
   const handleIngestStageFiles = useCallback(
     async (files: File[]) => {
@@ -644,23 +723,58 @@ export default function App() {
   const navItems: { key: WorkspaceTab; label: string }[] = [
     { key: 'mocap', label: 'Mocap' },
     { key: 'brain', label: 'Behavior Brain' },
+    { key: 'viewer', label: 'Viewer' },
+    { key: 'brain-panel', label: 'Brain' },
     { key: 'oral', label: 'Oral' },
     { key: 'timeline', label: 'Timeline' },
     { key: 'heads', label: 'Heads' },
   ];
 
+  if (tab === 'home') {
+    return (
+      <>
+        <CenterStageHome
+          cast={SEED_CAST}
+          faceRigs={rigs}
+          sharedVsplats={sharedVsplats}
+          sharedIdle={sharedIdle}
+          onIngestStageFiles={handleIngestStageFiles}
+          onOpenRoom={setTab}
+          onNotify={notify}
+        />
+        {toast && (
+          <div
+            role="status"
+            className="fixed bottom-16 right-5 z-50 rounded-md border border-white/15 bg-[#1e2026] px-4 py-2.5 text-xs font-medium text-[#eceef0] shadow-lg"
+          >
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#111214] text-[#eceef0] flex flex-col">
-      {/* Clean 3-Zone Top Bar */}
+      {/* Clean 3-Zone Top Bar (specialist rooms) */}
       <header className="sticky top-0 z-30 border-b border-white/6 bg-[#111214]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-8 px-6 py-4">
-          <button
-            type="button"
-            onClick={() => setTab('mocap')}
-            className="font-display text-lg font-semibold tracking-tight text-[#eceef0] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Kumsenye
-          </button>
+          <div className="flex items-center gap-4 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTab('home')}
+              className="font-display text-lg font-semibold tracking-tight text-[#eceef0] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Kumsenye
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('home')}
+              className="text-xs font-medium text-[#8d94a0] hover:text-[#eceef0] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              ← Stage
+            </button>
+          </div>
 
           <nav className="flex items-center gap-7">
             {navItems.map((item) => (
@@ -679,21 +793,37 @@ export default function App() {
             ))}
           </nav>
 
-          <button
-            type="button"
-            onClick={handleExportProject}
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export Project
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBlueprintsOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Layers className="h-3.5 w-3.5 text-[#e09f3e]" />
+              Blueprints
+            </button>
+            <a
+              href="/cast-loader.html"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0"
+            >
+              Load Cast
+            </a>
+            <button
+              type="button"
+              onClick={handleExportProject}
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Project
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Open Workspace */}
       <main
         className={
-          tab === 'mocap' || tab === 'oral' || tab === 'brain'
+          tab === 'mocap' || tab === 'oral' || tab === 'brain' || tab === 'brain-panel' || tab === 'viewer'
             ? 'w-full flex-1'
             : 'mx-auto w-full max-w-[1380px] flex-1 px-6 py-6'
         }
@@ -770,6 +900,30 @@ export default function App() {
             onIngestStageFiles={handleIngestStageFiles}
             onSendDanceToTimeline={handleSendDanceToTimeline}
             onNotify={notify}
+            initialJump={brainJump}
+          />
+        )}
+
+        {tab === 'viewer' && (
+          <BehaviorViewer
+            cast={SEED_CAST}
+            sharedVsplats={sharedVsplats}
+            sharedIdle={sharedIdle}
+            onIngestStageFiles={handleIngestStageFiles}
+            onOpenRoom={setTab}
+          />
+        )}
+
+        {tab === 'brain-panel' && (
+          <BrainPanel
+            onJumpToFrameLab={(entryId, frameIndex) => {
+              setBrainJump({ entryId, frameIndex, nonce: Date.now() });
+              setTab('brain');
+            }}
+            onQueueAutoPick={(candidates) => {
+              notify(`Queued ${candidates.length} licensed auto-pick window(s) for Seed review.`);
+            }}
+            onNotify={notify}
           />
         )}
 
@@ -813,6 +967,9 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Collapsible Blueprints Drawer (Amendment 19) */}
+      <BlueprintsDrawer open={blueprintsOpen} onClose={() => setBlueprintsOpen(false)} />
 
       {/* Non-intrusive toast notification */}
       {toast && (
