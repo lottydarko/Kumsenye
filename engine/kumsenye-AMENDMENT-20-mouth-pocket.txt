@@ -1,0 +1,70 @@
+KUMSENYE — FOLLOW-UP AMENDMENT 20: THE MOUTH IS ITS OWN POCKET
+Paste into the SAME Kumsenye Studio project, after Amendment 19.
+Lotty's law, Dec 20, 2026: "the mouth has to be its own pocket."
+This is the root fix under Amendments 15 and 16. Read it as geometry,
+not metaphor.
+
+THE PRINCIPLE
+The mouth is a POCKET: one enclosed interior volume built inside the
+head, with its own walls, its own floor, its own ceiling — and exactly
+one opening: the lips. Everything oral lives INSIDE the pocket. Nothing
+oral exists in open head space. That is why teeth kept appearing on the
+lip line and outside the face: there was no pocket to hold them, so
+they floated in the head and rendered wherever their transform put them.
+
+BUILD THE POCKET
+- Walls: inner cheeks, left and right.
+- Ceiling: the palate, hard at the front, soft at the back.
+- Floor: the floor of the mouth, carried by the jaw.
+- Back: a closed throat wall — the pocket ends; nothing renders past it.
+- Rim: the pocket's opening meets the inside of the lips all the way
+  around. No gap between pocket rim and lips where geometry or light
+  can leak through.
+- The pocket is a child of the head transform: the head turns, tilts,
+  or scales — the pocket and everything in it go together, exactly.
+
+WHO LIVES WHERE IN THE POCKET
+- UPPER teeth + gums: hang from the pocket CEILING (palate), rigid
+  to the skull. (Amendment 16 mount, now with something to mount to.)
+- LOWER teeth + gums: stand on the pocket FLOOR, rigid to the jaw;
+  the floor and the lower arch move as one piece on the jaw arc.
+- TONGUE: rests ON the pocket floor (Amendment 15 rest pose + clamp),
+  inside the pocket, always.
+- Speech and the test cycle move things INSIDE the pocket. The pocket
+  itself only moves with the head and the jaw.
+
+CONTAINMENT — THE POCKET'S ONE RULE
+No oral geometry may leave the pocket except through the lip opening,
+and only when the lips/jaw are actually open. Enforce it as a bound,
+every frame, after all drive values:
+- A tooth, tongue, or gum vertex outside the pocket volume is clamped
+  back inside — the pocket wall wins over every pose, preset, and
+  speech value, the same way the teeth win over the tongue.
+- Mouth closed = pocket sealed at the lips: in profile, front, and
+  3/4, NOTHING oral is visible outside the face. If anything shows
+  through skin or lips, containment failed — that frame is a FAIL.
+- The x-ray view draws the pocket outline itself, so seating is
+  checkable at a glance: arch inside pocket, pocket inside head.
+
+Builder's Notes
+- Frozen, do not touch: the Amendment 16 tooth canon (Natural,
+  Natural Ivory, Healthy Coral, 58.0 × 42.0, +1.4, 2.2 mm); Amendment
+  15 framing, tongue rest, and clamp; GAIN 2.0 and all frozen bone
+  values. The pocket is built AROUND the frozen teeth — the teeth do
+  not change to fit the pocket; the pocket is sized to the teeth and
+  the head.
+- The pocket is interior geometry: from outside the head, in normal
+  render, it is invisible except through an open mouth. Do not let
+  pocket walls render through the face (no z-fighting, no show-through
+  at any angle) — depth and material must keep the inside inside.
+- Dark interior shading inside the pocket (it is a real cavity —
+  light falls off in there), so an open mouth reads as depth, not
+  as objects floating in front of a dark background.
+- Proof it works — four stills: (1) PROFILE closed: face clean,
+  nothing oral outside the lip line; (2) PROFILE jaw open ~12°:
+  mouth reads as an open pocket, teeth and resting tongue inside it;
+  (3) X-RAY profile closed: pocket outline visible inside the head,
+  arch inside the pocket, pocket rim sealed to the lips;
+  (4) 3/4 open, mid-speech value: tongue and teeth working inside
+  the pocket, nothing clipped through cheeks, lips, or chin.
+  Any oral geometry outside the pocket in any still = not done.
