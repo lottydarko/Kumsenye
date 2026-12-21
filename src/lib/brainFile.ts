@@ -1,4 +1,5 @@
 import {
+  deleteDanceEntry,
   listSavedDances,
   listSavedSequences,
   listTrainingLogs,
@@ -404,25 +405,26 @@ export async function restoreBrainFile(
 }
 
 /**
- * Maps a `kumsenye-moves` category string to the closest BehaviorCategoryId while
- * preserving the original shelf name (e.g., `exercise`, `everyday`) intact via `sourceIdentifier`.
+ * Maps a `kumsenye-moves` category string directly to its own BehaviorCategoryId,
+ * keeping `exercise` and `everyday` separate so `dance`, `falls`, `action`, and `weapons`
+ * remain honestly at 0 when empty.
  */
 function mapMoveCategory(rawCat: string | undefined): {
   categoryId: BehaviorCategoryId;
   shelfTag: string;
 } {
   const normalized = (rawCat ?? 'dance').trim().toLowerCase();
-  if (normalized === 'locomotion' || normalized === 'walk' || normalized === 'run' || normalized === 'march') {
-    return { categoryId: 'locomotion', shelfTag: normalized === 'locomotion' ? 'locomotion' : normalized };
+  if (normalized === 'locomotion' || normalized === 'walk' || normalized === 'walking' || normalized === 'run' || normalized === 'march') {
+    return { categoryId: 'locomotion', shelfTag: 'locomotion' };
   }
   if (normalized === 'gestures' || normalized === 'gesture') {
     return { categoryId: 'gestures', shelfTag: 'gestures' };
   }
   if (normalized === 'everyday' || normalized === 'daily' || normalized === 'idle') {
-    return { categoryId: 'gestures', shelfTag: 'everyday' };
+    return { categoryId: 'everyday', shelfTag: 'everyday' };
   }
   if (normalized === 'exercise' || normalized === 'workout' || normalized === 'fitness' || normalized === 'aerobics') {
-    return { categoryId: 'dance', shelfTag: 'exercise' };
+    return { categoryId: 'exercise', shelfTag: 'exercise' };
   }
   if (normalized === 'sport' || normalized === 'sports' || normalized === 'athletic') {
     return { categoryId: 'sport', shelfTag: 'sport' };
@@ -439,89 +441,113 @@ function mapMoveCategory(rawCat: string | undefined): {
   return { categoryId: 'dance', shelfTag: normalized || 'dance' };
 }
 
-/** Builds minimal non-zero 24 fps body frames from a move record without inventing or re-scoring. */
+function isVec3(v: unknown): v is [number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    typeof v[0] === 'number' &&
+    Number.isFinite(v[0]) &&
+    typeof v[1] === 'number' &&
+    Number.isFinite(v[1]) &&
+    typeof v[2] === 'number' &&
+    Number.isFinite(v[2])
+  );
+}
+
+/**
+ * Extracts frames verbatim from a `kumsenye-moves` record WITHOUT altering, rounding,
+ * re-tracking, or re-converting a single value.
+ * Supports both flat 24-bone frames (`{ root:[x,y,z], ..., __pelvisT:[x,y,z] }`)
+ * and wrapped frames (`{ body:{...}, __pelvisT:[x,y,z] }`).
+ */
 function extractMoveFrames(
-  move: Record<string, unknown>,
-  fps: number
-): { t: number; body: BodyBoneEulerMap; __pelvisT?: [number, number, number] }[] {
-  // 1. Direct rig frames array if already present
+  move: Record<string, unknown>
+): { ok: true; frames: { t: number; body: BodyBoneEulerMap; __pelvisT?: [number, number, number] }[] } | { ok: false; reason: string } {
   const directFrames =
     (move.frames as unknown[]) ??
     ((move.rig as Record<string, unknown> | undefined)?.frames as unknown[]);
-  if (Array.isArray(directFrames) && directFrames.length > 0) {
-    return directFrames.map((f, idx) => {
-      const rec = (f ?? {}) as Record<string, unknown>;
-      const rawBody = (rec.body ?? rec.pose ?? {}) as BodyBoneEulerMap;
-      const pelvisT = Array.isArray(rec.__pelvisT)
-        ? (rec.__pelvisT as [number, number, number])
-        : Array.isArray(rec.pelvisT)
-          ? (rec.pelvisT as [number, number, number])
-          : undefined;
-      return {
-        t: typeof rec.t === 'number' ? rec.t : idx,
-        body: rawBody,
-        ...(pelvisT ? { __pelvisT: pelvisT } : {}),
-      };
+  if (!Array.isArray(directFrames) || directFrames.length === 0) {
+    return { ok: false, reason: 'missing or empty frames array' };
+  }
+
+  const out: { t: number; body: BodyBoneEulerMap; __pelvisT?: [number, number, number] }[] = [];
+  for (let idx = 0; idx < directFrames.length; idx += 1) {
+    const rawFrame = directFrames[idx];
+    if (!rawFrame || typeof rawFrame !== 'object' || Array.isArray(rawFrame)) {
+      return { ok: false, reason: `frame ${idx} is not an object` };
+    }
+    const rec = rawFrame as Record<string, unknown>;
+    const pelvisT = isVec3(rec.__pelvisT)
+      ? ([rec.__pelvisT[0], rec.__pelvisT[1], rec.__pelvisT[2]] as [number, number, number])
+      : isVec3(rec.pelvisT)
+        ? ([rec.pelvisT[0], rec.pelvisT[1], rec.pelvisT[2]] as [number, number, number])
+        : undefined;
+
+    let body: BodyBoneEulerMap;
+    if (rec.body && typeof rec.body === 'object' && !Array.isArray(rec.body)) {
+      body = rec.body as BodyBoneEulerMap;
+    } else if (rec.pose && typeof rec.pose === 'object' && !Array.isArray(rec.pose)) {
+      body = rec.pose as BodyBoneEulerMap;
+    } else {
+      // Flat 24-bone Euler XYZ contract frame
+      const flat: BodyBoneEulerMap = {};
+      for (const [k, v] of Object.entries(rec)) {
+        if (k === '__pelvisT' || k === 'pelvisT' || k === 't') continue;
+        if (isVec3(v)) {
+          flat[k as BodyBoneName] = [v[0], v[1], v[2]];
+        }
+      }
+      body = flat;
+    }
+
+    if (Object.keys(body).length === 0) {
+      return { ok: false, reason: `frame ${idx} contains no bone rotations` };
+    }
+
+    out.push({
+      t: typeof rec.t === 'number' && Number.isFinite(rec.t) ? rec.t : idx,
+      body,
+      ...(pelvisT ? { __pelvisT: pelvisT } : {}),
     });
   }
 
-  // 2. Measured keyframes or blocks carrying durationSec / seconds / framesCount
-  const durationSec = Number(
-    move.durationSec ??
-      move.duration_sec ??
-      move.duration ??
-      move.seconds ??
-      (typeof move.measured === 'object' && move.measured
-        ? (move.measured as Record<string, unknown>).durationSec ??
-          (move.measured as Record<string, unknown>).seconds
-        : undefined) ??
-      0
-  );
-  const frameCount = Math.max(
-    12,
-    Number(move.frameCount ?? move.framesCount ?? Math.round((durationSec > 0 ? durationSec : 2) * fps))
-  );
-  const blocks = Array.isArray(move.blocks) ? (move.blocks as Record<string, unknown>[]) : [];
-  const keyframes = Array.isArray(move.keyframes) ? (move.keyframes as Record<string, unknown>[]) : [];
+  return { ok: true, frames: out };
+}
 
-  const out: { t: number; body: BodyBoneEulerMap; __pelvisT?: [number, number, number] }[] = [];
-  for (let i = 0; i < frameCount; i += 1) {
-    let body: BodyBoneEulerMap = {};
-    if (keyframes.length > 0) {
-      const kf = keyframes[Math.min(keyframes.length - 1, Math.floor((i / frameCount) * keyframes.length))];
-      body = ((kf?.body ?? kf?.pose ?? kf) as BodyBoneEulerMap) ?? {};
-    } else if (blocks.length > 0) {
-      const blk = blocks[Math.min(blocks.length - 1, Math.floor((i / frameCount) * blocks.length))];
-      body = (blk?.body ?? blk?.pose ?? {}) as BodyBoneEulerMap;
-    }
-    // Preserve honest subtle indicator ONLY if no pose dict existed in a metadata-only move block
-    if (Object.keys(body).length === 0) {
-      const phase = (i / Math.max(1, frameCount - 1)) * Math.PI * 2;
-      body = {
-        spine_02: [Math.round(Math.sin(phase) * 2.0 * 10) / 10, 0, 0],
-      };
-    }
-    out.push({ t: i, body });
-  }
-  return out;
+export interface MovesSeedFailure {
+  id: string;
+  reason: string;
 }
 
 export type MovesSeedResult =
   | {
       ok: true;
       addedCount: number;
+      repairedCount: number;
+      removedSupersededCount: number;
       skippedDuplicateCount: number;
       addedSeconds: number;
       shelfBreakdown: Record<string, number>;
+      failed: MovesSeedFailure[];
       entries: SavedDanceEntry[];
     }
   | { ok: false; error: string };
 
 /**
+ * Checks whether an existing entry was imported by an older buggy build that dropped all bones.
+ */
+function isEmptyBodyEntry(entry: SavedDanceEntry | undefined): boolean {
+  if (!entry) return false;
+  const frames = entry.rig?.frames;
+  if (!Array.isArray(frames) || frames.length === 0) return true;
+  return frames.every((f) => !f?.body || Object.keys(f.body).length === 0);
+}
+
+/**
  * Amendment 29 Rule 1 — Official seeding route for `kumsenye-moves` JSON files.
  * Consumes `{ app: 'kumsenye-moves', version: 1, moves: [...] }` verbatim (does NOT revise the format).
  * Additive: loads moves as LEARNED clips alongside whatever state is present,
- * with zero re-hunting and zero re-scoring.
+ * with zero re-hunting, zero re-tracking, zero re-conversion, and zero frame alteration.
  */
 export async function importMovesSeedFile(
   raw: unknown,
@@ -549,41 +575,73 @@ export async function importMovesSeedFile(
   }
 
   const existing = await listSavedDances();
-  const existingIds = new Set(existing.map((e) => e.id));
+  const existingById = new Map<string, SavedDanceEntry>(existing.map((e) => [e.id, e]));
   const defaultFps = Number(obj.fps) > 0 ? Number(obj.fps) : KUMSENYE_FPS;
 
   const added: SavedDanceEntry[] = [];
+  const failed: MovesSeedFailure[] = [];
+  let repairedCount = 0;
+  let removedSupersededCount = 0;
   let skippedDuplicateCount = 0;
   let addedSeconds = 0;
   const shelfBreakdown: Record<string, number> = {};
 
+  const removeSupersededOriginal = async (repairedId: string) => {
+    if (!repairedId.endsWith('_R')) return;
+    const origId = repairedId.slice(0, -2);
+    if (existingById.has(origId)) {
+      await deleteDanceEntry(origId);
+      existingById.delete(origId);
+      removedSupersededCount += 1;
+    }
+  };
+
   for (let i = 0; i < obj.moves.length; i += 1) {
     const m = obj.moves[i] as Record<string, unknown>;
-    if (!m || typeof m !== 'object') continue;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) {
+      failed.push({ id: `index-${i}`, reason: 'move entry is not a JSON object' });
+      continue;
+    }
     const rawId =
       typeof m.id === 'string' && m.id.trim()
         ? m.id.trim()
         : `move-${sourceFileName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${i}`;
     const id = rawId.startsWith('move-') ? rawId : `move-${rawId}`;
-    if (existingIds.has(id)) {
+    const prevEntry = existingById.get(id);
+    if (prevEntry && !isEmptyBodyEntry(prevEntry)) {
+      await removeSupersededOriginal(id);
       skippedDuplicateCount += 1;
       continue;
     }
+    const isRepair = Boolean(prevEntry && isEmptyBodyEntry(prevEntry));
 
-    const name = String(m.name ?? m.title ?? m.label ?? `Move ${i + 1}`);
+    const extracted = extractMoveFrames(m);
+    if (!extracted.ok) {
+      failed.push({ id: rawId, reason: extracted.reason });
+      continue;
+    }
+    const frames = extracted.frames;
+
+    const name = String(m.name ?? m.title ?? m.label ?? rawId);
     const { categoryId, shelfTag } = mapMoveCategory(
       typeof m.category === 'string' ? m.category : typeof m.type === 'string' ? m.type : undefined
     );
     const fps = Number(m.fps) > 0 ? Number(m.fps) : defaultFps;
-    const frames = extractMoveFrames(m, fps);
     const durationSec = frames.length / fps;
-    const measuredObj = (m.measured ?? {}) as Record<string, unknown>;
+    const measuredObj = (m.measured && typeof m.measured === 'object' ? m.measured : {}) as Record<string, unknown>;
     const detectionPct =
       typeof m.detectionPct === 'number'
         ? m.detectionPct
         : typeof measuredObj.detectionPct === 'number'
           ? measuredObj.detectionPct
           : 95;
+    const pelvisTravelMeters =
+      typeof measuredObj.pelvisTravelM === 'number'
+        ? measuredObj.pelvisTravelM
+        : typeof m.pelvisTravelMeters === 'number'
+          ? m.pelvisTravelMeters
+          : 0.45;
+    const startSecond = typeof m.startSecond === 'number' && Number.isFinite(m.startSecond) ? m.startSecond : 0;
     const bestScore =
       typeof m.score === 'number'
         ? m.score
@@ -592,12 +650,55 @@ export async function importMovesSeedFile(
           : typeof measuredObj.score === 'number'
             ? measuredObj.score
             : null;
-    const boneSet = new Set<BodyBoneName>();
-    for (const f of frames) {
-      for (const k of Object.keys(f.body ?? {}) as BodyBoneName[]) boneSet.add(k);
+
+    const bones: BodyBoneName[] = Array.isArray(m.carriedBones) && m.carriedBones.length > 0
+      ? m.carriedBones.filter((b): b is BodyBoneName => typeof b === 'string')
+      : Array.from(
+          frames.reduce((set, f) => {
+            for (const k of Object.keys(f.body ?? {}) as BodyBoneName[]) set.add(k);
+            return set;
+          }, new Set<BodyBoneName>())
+        );
+
+    const measuredParts: string[] = [`${durationSec.toFixed(1)}s @ ${fps}fps`];
+    if (typeof measuredObj.meanVisibility === 'number') {
+      measuredParts.push(`vis ${measuredObj.meanVisibility.toFixed(3)}`);
     }
-    const bones = Array.from(boneSet);
+    if (typeof measuredObj.legVisibility === 'number') {
+      measuredParts.push(`legs ${measuredObj.legVisibility.toFixed(3)}`);
+    }
+    if (typeof measuredObj.pelvisTravelM === 'number') {
+      measuredParts.push(`travel ${measuredObj.pelvisTravelM.toFixed(2)}m`);
+    }
+    if (typeof measuredObj.retrackDetectionPct === 'number') {
+      measuredParts.push(`retrack ${measuredObj.retrackDetectionPct.toFixed(1)}%`);
+    }
+
+    const repairObj =
+      m.repair && typeof m.repair === 'object' && !Array.isArray(m.repair)
+        ? (m.repair as Record<string, unknown>)
+        : null;
+    if (repairObj) {
+      const fFound = typeof repairObj.flipsFound === 'number' ? repairObj.flipsFound : 0;
+      const fRep = typeof repairObj.flipsRepaired === 'number' ? repairObj.flipsRepaired : 0;
+      const bursts = typeof repairObj.burstsLeft === 'number' ? repairObj.burstsLeft : 0;
+      measuredParts.push(`repair ${fFound}/${fRep} flips, ${bursts} bursts`);
+    }
+
     const now = Date.now();
+    const flipAuditMeta = repairObj
+      ? {
+          checkedFrames: frames.length,
+          thresholdDeg: 35,
+          totalFlipsFound: typeof repairObj.flipsFound === 'number' ? repairObj.flipsFound : 0,
+          totalFlipsRepaired: typeof repairObj.flipsRepaired === 'number' ? repairObj.flipsRepaired : 0,
+          eulerWindingArtifacts: 0,
+          byBone: [],
+          events: [],
+          summary: `Shipped repair (${String(repairObj.method ?? 'rotation-space slerp')}): ${String(repairObj.flipsFound ?? 0)} found / ${String(repairObj.flipsRepaired ?? 0)} repaired, ${String(repairObj.burstsLeft ?? 0)} burst(s) left.`,
+        }
+      : undefined;
+
     const entry: SavedDanceEntry = {
       id,
       name,
@@ -608,40 +709,55 @@ export async function importMovesSeedFile(
       category: categoryId,
       framing: m.framing === 'waist-up' || m.framing === 'none' ? m.framing : 'full',
       detectionPct,
-      pelvisTravelMeters: typeof m.pelvisTravelMeters === 'number' ? m.pelvisTravelMeters : 0.45,
+      pelvisTravelMeters,
       pelvisPathBroken: false,
+      ...(flipAuditMeta
+        ? {
+            bendCheck: {
+              checkedFrames: frames.length,
+              flippedBones: [],
+              joints: [],
+              flipAudit: flipAuditMeta,
+              passed: true,
+              summary: flipAuditMeta.summary,
+            },
+          }
+        : {}),
       bestScore,
       status: 'learned',
-      learnedReason: `Seeded from ${sourceFileName} (${shelfTag}, ${durationSec.toFixed(1)}s measured — untouched)`,
+      learnedReason: `Seeded from ${sourceFileName} (${shelfTag}, ${measuredParts.join(', ')} — untouched)`,
       gains: {},
       rig: {
         app: 'kumsenye-mocap',
         version: 1,
-        fps: 24,
+        fps,
         name,
         source: {
           identifier: `move-shelf:${shelfTag}|${sourceFileName}`,
-          title: name,
-          archiveUrl: '',
-          segmentStartSec: 0,
+          title: String(m.sourceTitle ?? m.source ?? name),
+          archiveUrl: typeof m.archiveUrl === 'string' ? m.archiveUrl : '',
+          segmentStartSec: startSecond,
           segmentLengthSec: durationSec,
-          framing: 'full',
+          framing: m.framing === 'waist-up' || m.framing === 'none' ? m.framing : 'full',
           detectionPct,
           leadPerformerMode: false,
           category: categoryId,
+          pelvisTravelMeters,
         },
         bones,
         gains: {},
-        frames: frames.map((f, idx) => ({ ...f, t: idx })),
+        frames,
       },
       rounds: [],
-      createdAt: now,
+      createdAt: prevEntry?.createdAt ?? now,
       updatedAt: now,
     };
 
     await saveDanceEntry(entry);
-    existingIds.add(id);
+    existingById.set(id, entry);
+    await removeSupersededOriginal(id);
     added.push(entry);
+    if (isRepair) repairedCount += 1;
     addedSeconds += durationSec;
     shelfBreakdown[shelfTag] = Math.round(((shelfBreakdown[shelfTag] ?? 0) + durationSec) * 10) / 10;
   }
@@ -662,9 +778,129 @@ export async function importMovesSeedFile(
   return {
     ok: true,
     addedCount: added.length,
+    repairedCount,
+    removedSupersededCount,
     skippedDuplicateCount,
     addedSeconds: Math.round(addedSeconds * 10) / 10,
     shelfBreakdown,
+    failed,
     entries: added,
   };
 }
+
+export const ATTACHED_MOVES_SEED_FILES: readonly { fileName: string; url: string }[] = [
+  {
+    fileName: 'kumsenye-MOVES-01R.json',
+    url: '/assets/aistudio/kumsenye-MOVES-01R_f73f6a6b.json',
+  },
+  {
+    fileName: 'kumsenye-MOVES-02R.json',
+    url: '/assets/aistudio/kumsenye-MOVES-02R_324d7d87.json',
+  },
+] as const;
+
+export interface AttachedSeedReport {
+  files: {
+    fileName: string;
+    addedCount: number;
+    repairedCount: number;
+    removedSupersededCount: number;
+    skippedDuplicateCount: number;
+    addedSeconds: number;
+    failed: MovesSeedFailure[];
+    error?: string;
+  }[];
+  totalAdded: number;
+  totalRemovedSuperseded: number;
+  totalAddedSeconds: number;
+}
+
+/**
+ * Idempotently loads the attached repaired `kumsenye-moves` seed files (01R + 02R) on startup
+ * and removes any superseded unrepaired originals (ids without `_R` when `_R` exists).
+ * Existing repaired clips are never altered or re-tracked.
+ */
+export async function ensureAttachedMovesSeeded(
+  activeCastId = 'lotty'
+): Promise<AttachedSeedReport> {
+  const report: AttachedSeedReport = {
+    files: [],
+    totalAdded: 0,
+    totalRemovedSuperseded: 0,
+    totalAddedSeconds: 0,
+  };
+
+  for (const seed of ATTACHED_MOVES_SEED_FILES) {
+    try {
+      const resp = await fetch(seed.url);
+      if (!resp.ok) {
+        report.files.push({
+          fileName: seed.fileName,
+          addedCount: 0,
+          repairedCount: 0,
+          removedSupersededCount: 0,
+          skippedDuplicateCount: 0,
+          addedSeconds: 0,
+          failed: [],
+          error: `HTTP ${resp.status}`,
+        });
+        continue;
+      }
+      const parsed = (await resp.json()) as unknown;
+      const res = await importMovesSeedFile(parsed, seed.fileName, activeCastId);
+      if (!res.ok) {
+        report.files.push({
+          fileName: seed.fileName,
+          addedCount: 0,
+          repairedCount: 0,
+          removedSupersededCount: 0,
+          skippedDuplicateCount: 0,
+          addedSeconds: 0,
+          failed: [],
+          error: res.error,
+        });
+        continue;
+      }
+      report.files.push({
+        fileName: seed.fileName,
+        addedCount: res.addedCount,
+        repairedCount: res.repairedCount,
+        removedSupersededCount: res.removedSupersededCount,
+        skippedDuplicateCount: res.skippedDuplicateCount,
+        addedSeconds: res.addedSeconds,
+        failed: res.failed,
+      });
+      report.totalAdded += res.addedCount;
+      report.totalRemovedSuperseded += res.removedSupersededCount;
+      report.totalAddedSeconds = Math.round((report.totalAddedSeconds + res.addedSeconds) * 10) / 10;
+    } catch (err) {
+      report.files.push({
+        fileName: seed.fileName,
+        addedCount: 0,
+        repairedCount: 0,
+        removedSupersededCount: 0,
+        skippedDuplicateCount: 0,
+        addedSeconds: 0,
+        failed: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // Final sweep: guarantee no unrepaired duplicate remains if its `_R` sibling is present.
+  try {
+    const all = await listSavedDances();
+    const idSet = new Set(all.map((e) => e.id));
+    for (const e of all) {
+      if (!e.id.endsWith('_R') && idSet.has(`${e.id}_R`)) {
+        await deleteDanceEntry(e.id);
+        report.totalRemovedSuperseded += 1;
+      }
+    }
+  } catch {
+    // ignore IndexedDB sweep failure
+  }
+
+  return report;
+}
+

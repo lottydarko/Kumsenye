@@ -45,6 +45,7 @@ import {
   type DarkoNetAutoState,
   type MachineStateWord,
 } from '../lib/autoLearningEngine';
+import { evaluateAnatomyGate, formatAnatomyGateLine } from '../lib/anatomyGate';
 import { convertFramesWithBendRule } from '../lib/bendSolver';
 import { listSavedDances, saveDanceEntry } from '../lib/danceBrainStore';
 import {
@@ -66,6 +67,7 @@ import {
 import {
   BRAIN_CHANGED_EVENT,
   downloadBrainFile,
+  ensureAttachedMovesSeeded,
   exportFullBrainFile,
   getEntryShelfTag,
   importMovesSeedFile,
@@ -252,6 +254,7 @@ export function CenterStageHome({
   const rapierSessionRef = useRef<LiveRapierPerformanceSession | null>(null);
   const aliveRef = useRef(true);
   const seenHuntIdsRef = useRef<Set<string>>(new Set());
+  const attachedSeedProbedRef = useRef(false);
 
   const activeHead = useMemo(
     () => cast.find((c) => c.id === activeCastId) ?? cast[0],
@@ -282,7 +285,18 @@ export function CenterStageHome({
 
   useEffect(() => {
     aliveRef.current = true;
-    void reloadLibrary();
+    const init = async () => {
+      if (!attachedSeedProbedRef.current) {
+        attachedSeedProbedRef.current = true;
+        const seedReport = await ensureAttachedMovesSeeded(defaultCast?.id ?? 'lotty');
+        if (!aliveRef.current) return;
+        if (seedReport.totalAdded > 0) {
+          setBrainMeta(loadBrainMeta());
+        }
+      }
+      await reloadLibrary();
+    };
+    void init();
     return () => {
       aliveRef.current = false;
       abortRef.current?.abort();
@@ -296,7 +310,7 @@ export function CenterStageHome({
         window.clearTimeout(autoHuntTimerRef.current);
       }
     };
-  }, [reloadLibrary]);
+  }, [reloadLibrary, defaultCast?.id]);
 
   // Amendment 18 Part 2 — Automatic check on every clip whenever entries or rig verdict changes
   const verdicts = useMemo(() => {
@@ -316,6 +330,37 @@ export function CenterStageHome({
     () => entries.filter((e) => verdicts[e.id]?.quarantined),
     [entries, verdicts]
   );
+
+  // Amendment 34 — Read-only Anatomy Gate reports per clip (computed once per library change).
+  const anatomyReports = useMemo(() => {
+    const map: Record<string, ReturnType<typeof evaluateAnatomyGate>> = {};
+    for (const e of entries) {
+      map[e.id] =
+        e.anatomyGate ??
+        e.bendCheck?.anatomyGate ??
+        evaluateAnatomyGate(e.rig?.frames ?? [], { fps: e.rig?.fps || 24 });
+    }
+    return map;
+  }, [entries]);
+
+  const anatomySummary = useMemo(() => {
+    let clean = 0;
+    let failed = 0;
+    let totalViolations = 0;
+    const byType = { range: 0, 'hinge-axis': 0, twist: 0, velocity: 0 };
+    for (const e of entries) {
+      const rep = anatomyReports[e.id];
+      if (!rep) continue;
+      if (rep.status === 'CLEAN') clean += 1;
+      else failed += 1;
+      totalViolations += rep.totalViolations;
+      byType.range += rep.byType.range;
+      byType['hinge-axis'] += rep.byType['hinge-axis'];
+      byType.twist += rep.byType.twist;
+      byType.velocity += rep.byType.velocity;
+    }
+    return { clean, failed, totalViolations, byType };
+  }, [entries, anatomyReports]);
 
   const totalTrustedSeconds = useMemo(
     () => trustedEntries.reduce((sum, e) => sum + getEntrySeconds(e), 0),
@@ -807,7 +852,7 @@ export function CenterStageHome({
           return;
         }
 
-        const converted = convertFramesWithBendRule(sourceFrames, rest, grade.framing);
+        const converted = convertFramesWithBendRule(sourceFrames, rest, grade.framing, TRACK_FPS);
         const pelvis = computeFusedPelvisPath(sourceFrames, rest, grade.framing);
         const rawFrames = converted.frames.map((f, idx) => ({
           t: f.t,
@@ -834,6 +879,8 @@ export function CenterStageHome({
           breathSynced: true,
           category: opts.category,
           castHeightM: PERSON_ANCHOR_HEIGHT_M,
+          fps: TRACK_FPS,
+          flipAudit: converted.bendCheck.flipAudit,
         });
         const preservation = attachLiveRapierToPreservationLine(basePreservation, livePhysics);
 
@@ -853,21 +900,27 @@ export function CenterStageHome({
           pelvisTravelMeters: pelvis.pelvisTravelMeters,
           pelvisPathBroken: pelvis.pelvisPathBroken,
           bendCheck: converted.bendCheck,
+          anatomyGate: converted.bendCheck.anatomyGate,
           preservation,
           bestScore: null,
           status:
-            pelvis.pelvisPathBroken || !converted.bendCheck.passed || !livePhysics.overrideGuard.passed
+            pelvis.pelvisPathBroken ||
+            !converted.bendCheck.passed ||
+            converted.bendCheck.anatomyGate?.status === 'ANATOMY FAIL' ||
+            !livePhysics.overrideGuard.passed
               ? 'reference-only'
               : 'learned',
           learnedReason: pelvis.pelvisPathBroken
             ? 'Pelvis travel below full-body gate'
             : !converted.bendCheck.passed
               ? 'Bend-rule self-check failed'
-              : !livePhysics.overrideGuard.passed
-                ? livePhysics.overrideGuard.reason
-                : livePhysics.source === 'physics-offline'
-                  ? `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, PHYSICS OFFLINE — ${livePhysics.offlineError})`
-                  : `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, skate ${livePhysics.footSkateBeforeMm}→${livePhysics.footSkateAfterMm}mm Rapier live)`,
+              : converted.bendCheck.anatomyGate?.status === 'ANATOMY FAIL'
+                ? converted.bendCheck.anatomyGate.summary
+                : !livePhysics.overrideGuard.passed
+                  ? livePhysics.overrideGuard.reason
+                  : livePhysics.source === 'physics-offline'
+                    ? `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, PHYSICS OFFLINE — ${livePhysics.offlineError})`
+                    : `Auto-learned (${grade.detectionPct.toFixed(1)}% det, ${durationSec.toFixed(1)}s, skate ${livePhysics.footSkateBeforeMm}→${livePhysics.footSkateAfterMm}mm Rapier live)`,
           gains: buildDefaultGains(bones),
           rig: {
             app: 'kumsenye-mocap',
@@ -1141,8 +1194,12 @@ export function CenterStageHome({
           const shelves = Object.entries(res.shelfBreakdown)
             .map(([k, v]) => `${k} ${v.toFixed(0)}s`)
             .join(' · ');
+          const failNote =
+            res.failed.length > 0
+              ? ` · ${res.failed.length} failed (${res.failed.map((f) => `${f.id}: ${f.reason}`).join('; ')})`
+              : '';
           onNotify(
-            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}.`
+            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}${failNote}.`
           );
           return;
         }
@@ -1328,6 +1385,7 @@ export function CenterStageHome({
                 {BEHAVIOR_CATEGORIES.map((cat) => {
                   const cov = coverage.find((c) => c.categoryId === cat.id);
                   const count = cov?.clipCount ?? 0;
+                  const sec = cov?.trustedSeconds ?? 0;
                   const active = categoryFilter === cat.id;
                   return (
                     <button
@@ -1347,8 +1405,8 @@ export function CenterStageHome({
                         />
                         <span className="truncate">{cat.shortLabel}</span>
                       </span>
-                      <span className="font-mono-tabular text-[11px] text-[#707784] shrink-0">
-                        {count}
+                      <span className="font-mono-tabular text-[10px] text-[#707784] shrink-0">
+                        {sec > 0 ? `${count} · ${sec.toFixed(0)}s` : count}
                       </span>
                     </button>
                   );
@@ -1729,6 +1787,39 @@ export function CenterStageHome({
                 </div>
               </>
             )}
+          </section>
+
+          {/* Amendment 34 — Anatomy Gate per clip & library summary (never substitutes for Preservation) */}
+          <section className="space-y-1 border-t border-white/6 pt-4">
+            <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
+              <span>Anatomy</span>
+              <span className="font-mono-tabular text-[#8d94a0]">
+                {anatomySummary.clean} clean · {anatomySummary.failed} fail
+              </span>
+            </div>
+            {(() => {
+              const activeClipId = currentSample?.segment?.bodyEntry?.id ?? entries[0]?.id ?? null;
+              const activeRep = activeClipId ? anatomyReports[activeClipId] : null;
+              if (!activeRep) {
+                return <div className="text-[11px] text-[#7f8694]">No clips checked yet</div>;
+              }
+              return (
+                <>
+                  <div
+                    className={`font-mono-tabular text-[11px] font-semibold leading-snug ${
+                      activeRep.status === 'CLEAN' ? 'text-[#6ec382]' : 'text-[#f08080]'
+                    }`}
+                  >
+                    {formatAnatomyGateLine(activeRep)}
+                  </div>
+                  <div className="font-mono-tabular text-[9px] text-[#7f8694] truncate">
+                    {activeRep.status === 'CLEAN'
+                      ? `${currentSample?.segment?.bodyEntry?.name ?? entries[0]?.name}`
+                      : `${activeRep.flaggedFrameCount}/${activeRep.checkedFrames}f flagged · ${anatomySummary.totalViolations} total`}
+                  </div>
+                </>
+              );
+            })()}
           </section>
 
           {/* Amendment 23 + 28 — Dual POSE-SPACE / 3-angle RENDER-SPACE containment per cast member */}

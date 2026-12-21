@@ -1783,7 +1783,7 @@ export function measureUpperIncisorFrontZMm(handle: OralRigHandle): number {
   const pt = new THREE.Vector3();
   let maxZ = -Infinity;
   for (const [key, mesh] of handle.toothMeshes.entries()) {
-    if (!mesh.visible || !/^U[LR][12]$/.test(key)) continue;
+    if (!mesh.visible || !/^U-?[LR][12]$/.test(key)) continue;
     if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
     const lb = mesh.geometry.boundingBox!;
     relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
@@ -2025,7 +2025,7 @@ export function verifyOralThreeAngleContainment(
   const tmpW = new THREE.Vector3();
   const tmpF = new THREE.Vector3();
   for (const [key, mesh] of handle.toothMeshes.entries()) {
-    if (!mesh.visible || !/^U[LR][12]$/.test(key)) continue;
+    if (!mesh.visible || !/^U-?[LR][12]$/.test(key)) continue;
     if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
     const lb = mesh.geometry.boundingBox!;
     for (const bx of [lb.min.x, lb.max.x]) {

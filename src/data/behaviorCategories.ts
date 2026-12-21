@@ -52,11 +52,27 @@ export const BEHAVIOR_CATEGORIES: readonly BehaviorCategoryDef[] = [
   },
   {
     id: 'gestures',
-    label: 'Gestures & everyday',
+    label: 'Gestures',
     shortLabel: 'Gestures',
     keywords: 'sign language, conducting, preaching, public speaking, etiquette film, classroom film',
     sourceNote: 'Hands, posture, and emphasis for dialogue scenes.',
     accentHex: '#9a82c9',
+  },
+  {
+    id: 'exercise',
+    label: 'Exercise',
+    shortLabel: 'Exercise',
+    keywords: 'calisthenics, stretching, workout, physical fitness, drill',
+    sourceNote: 'Structured conditioning, reach, and repeated full-body sets.',
+    accentHex: '#d98a5f',
+  },
+  {
+    id: 'everyday',
+    label: 'Everyday',
+    shortLabel: 'Everyday',
+    keywords: 'daily activity, household, posture, office, chores, standing',
+    sourceNote: 'Natural everyday motion, weight shifts, and task posture.',
+    accentHex: '#8ba4b8',
   },
   {
     id: 'sport',

@@ -2,8 +2,14 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { BinaryAsset } from '../lib/stageAssetStore';
 import { decodeCompactLandmarks, drawTrackedSkeletonOverlay } from '../lib/poseTracker';
-import type { SavedDanceEntry, ScanHudState } from '../types/danceBrain';
+import {
+  auditAndRepairSingleFrameFlips,
+  eulerGeodesicAngleDeg,
+  scaleRotationDeg,
+} from '../lib/rotationSpace';
+import type { AnatomyGateReport, SavedDanceEntry, ScanHudState } from '../types/danceBrain';
 import type { BodyBoneEulerMap, BodyBoneName, CastHead, FaceFrame } from '../types/kumsenye';
+import type { LightingRigConfig } from './LightingControlPanel';
 import { StreamScanPlayer } from './StreamScanPlayer';
 import { VSplatStage } from './VSplatStage';
 
@@ -30,6 +36,9 @@ interface LiveSideBySideProps {
   /** Live SW error telemetry if measured */
   liveErrorSw?: number | null;
   xrayViewMode?: boolean;
+  lightingConfig?: LightingRigConfig;
+  anatomyGate?: AnatomyGateReport | null;
+  proofVideoUrl?: string | null;
   onCloseScan?: () => void;
 }
 
@@ -53,12 +62,16 @@ export function LiveSideBySide({
   highlightBones = [],
   liveErrorSw = null,
   xrayViewMode = false,
+  lightingConfig,
+  anatomyGate = null,
+  proofVideoUrl = null,
   onCloseScan,
 }: LiveSideBySideProps) {
   const [showFirstPassGhost, setShowFirstPassGhost] = useState(false);
   const [measuredLagMs, setMeasuredLagMs] = useState(0);
   const [measuredFps, setMeasuredFps] = useState(24);
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const proofVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastFrameStampRef = useRef<number>(performance.now());
   const fpsAccumRef = useRef<{ frames: number; t0: number }>({ frames: 0, t0: performance.now() });
 
@@ -85,6 +98,18 @@ export function LiveSideBySide({
       fpsAccumRef.current = { frames: 0, t0: now };
     }
   }, [scanHud?.frameIndex, playbackFrame, liveBodyPose, scanVideoRef, scanHud]);
+
+  // Keep optional proof source video frame-locked to playbackFrame / clip fps
+  useEffect(() => {
+    if (isLiveScan || !proofVideoUrl) return;
+    const vid = proofVideoRef.current;
+    if (!vid) return;
+    const clipFps = playbackEntry?.rig?.fps && playbackEntry.rig.fps > 0 ? playbackEntry.rig.fps : 24;
+    const targetSec = Math.max(0, playbackFrame / clipFps);
+    if (Math.abs(vid.currentTime - targetSec) > 0.04) {
+      vid.currentTime = targetSec;
+    }
+  }, [isLiveScan, proofVideoUrl, playbackEntry?.rig?.fps, playbackFrame]);
 
   // Draw stored 33-landmark source skeleton on Left pane when in playbackEntry compare mode
   const playbackCompact = useMemo(() => {
@@ -139,7 +164,7 @@ export function LiveSideBySide({
     const pelvisT =
       (finalFrame as unknown as { __pelvisT?: [number, number, number] })?.__pelvisT ?? null;
 
-    // Optional First Pass ghost comparison if rounds exist with distinct per-bone gains
+    // Optional First Pass ghost comparison in rotation space if rounds exist with distinct per-bone gains
     if (showFirstPassGhost && playbackEntry.rounds.length > 1 && finalPose) {
       const r1Gains = playbackEntry.rounds[0].gains ?? {};
       const finalGains = playbackEntry.gains ?? {};
@@ -149,12 +174,7 @@ export function LiveSideBySide({
         if (!e) continue;
         const gFinal = Math.max(0.25, finalGains[bone] ?? 1);
         const gFirst = r1Gains[bone] ?? 1;
-        const ratio = gFirst / gFinal;
-        ghostPose[bone] = [
-          e[0] * ratio,
-          e[1] * ratio,
-          e[2] * ratio,
-        ];
+        ghostPose[bone] = scaleRotationDeg(e, gFirst / gFinal, 165);
       }
       let sumDeg = 0;
       let cnt = 0;
@@ -162,7 +182,7 @@ export function LiveSideBySide({
         const g = ghostPose[bone];
         const f = finalPose[bone];
         if (!g || !f) continue;
-        sumDeg += Math.hypot(g[0] - f[0], g[1] - f[1], g[2] - f[2]) / Math.sqrt(3);
+        sumDeg += eulerGeodesicAngleDeg(g, f);
         cnt += 1;
       }
       return { bodyPose: ghostPose, pelvisT, roundDeltaDeg: cnt > 0 ? sumDeg / cnt : 0 };
@@ -172,6 +192,13 @@ export function LiveSideBySide({
   }, [isLiveScan, liveBodyPose, livePelvisT, playbackEntry, playbackFrame, showFirstPassGhost]);
 
   const effectiveErrSw = liveErrorSw ?? playbackEntry?.bestScore ?? null;
+  const flipAudit = useMemo(() => {
+    if (playbackEntry?.bendCheck?.flipAudit) return playbackEntry.bendCheck.flipAudit;
+    if (playbackEntry?.preservation?.flipAudit) return playbackEntry.preservation.flipAudit;
+    if (!playbackEntry?.rig?.frames || playbackEntry.rig.frames.length < 3) return null;
+    // Read-only audit so imported MOVES clips never hide single-frame flips
+    return auditAndRepairSingleFrameFlips(playbackEntry.rig.frames, { repair: false }).report;
+  }, [playbackEntry]);
 
   return (
     <div className="w-full h-full flex flex-col gap-2.5">
@@ -191,21 +218,31 @@ export function LiveSideBySide({
             />
           ) : (
             <div className="relative w-full h-full flex items-center justify-center bg-[#090a0c]">
+              {proofVideoUrl && (
+                <video
+                  ref={proofVideoRef}
+                  src={proofVideoUrl}
+                  muted
+                  playsInline
+                  preload="auto"
+                  className="absolute inset-0 w-full h-full object-contain"
+                />
+              )}
               <canvas
                 ref={sourceCanvasRef}
                 width={640}
                 height={480}
-                className="w-full h-full object-contain"
+                className="relative z-10 w-full h-full object-contain pointer-events-none"
               />
-              {!playbackCompact && (
-                <div className="absolute inset-0 flex items-center justify-center text-xs text-[#707784]">
-                  No 33-landmark source preview stored for this frame
+              {!playbackCompact && !proofVideoUrl && (
+                <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-xs text-[#707784]">
+                  No source video or 33-landmark track stored for this clip — drop the source .mp4 to measure live mimicry
                 </div>
               )}
             </div>
           )}
-          <div className="pointer-events-none absolute top-2.5 left-3 text-[10px] font-mono-tabular text-[#cfd4dc] bg-black/65 px-2 py-0.5 rounded">
-            SOURCE · 33 LANDMARKS
+          <div className="pointer-events-none absolute top-2.5 left-3 z-20 text-[10px] font-mono-tabular text-[#cfd4dc] bg-black/65 px-2 py-0.5 rounded">
+            {proofVideoUrl ? 'SOURCE VIDEO · FRAME-LOCKED' : 'SOURCE · 33 LANDMARKS'}
           </div>
         </div>
 
@@ -223,11 +260,17 @@ export function LiveSideBySide({
             showOralRig={true}
             xrayViewMode={xrayViewMode}
             highlightBones={highlightBones}
+            lightingConfig={lightingConfig}
           />
           <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-2">
             <span className="text-[10px] font-mono-tabular text-[#eceef0] bg-black/65 px-2 py-0.5 rounded">
               {castHead.name.toUpperCase()} · {showFirstPassGhost ? 'FIRST PASS GHOST' : 'PERFORMING'}
             </span>
+            {anatomyGate?.flaggedFrames.includes(playbackFrame) && (
+              <span className="text-[10px] font-mono-tabular font-semibold text-[#ffb0b0] bg-[#4a1616]/90 border border-[#f08080]/50 px-2 py-0.5 rounded">
+                ANATOMY FAIL · f{playbackFrame}
+              </span>
+            )}
             {highlightBones.length > 0 && (
               <span className="text-[10px] font-mono-tabular text-[#f5cb84] bg-[#2a1f0c]/85 px-2 py-0.5 rounded">
                 correcting {highlightBones.slice(0, 3).join(', ')}
@@ -249,9 +292,25 @@ export function LiveSideBySide({
           <span>
             SW ERROR{' '}
             <strong className={effectiveErrSw !== null && effectiveErrSw <= 0.14 ? 'text-[#6ec382]' : 'text-[#e09f3e]'}>
-              {effectiveErrSw !== null ? `${effectiveErrSw.toFixed(3)} SW` : 'unmeasured'}
+              {effectiveErrSw !== null ? `${effectiveErrSw.toFixed(3)} SW` : 'UNMEASURED'}
             </strong>
           </span>
+          {flipAudit && (
+            <span>
+              FLIPS{' '}
+              <strong className={flipAudit.totalFlipsFound === flipAudit.totalFlipsRepaired ? 'text-[#6ec382]' : 'text-[#f08080]'}>
+                {flipAudit.totalFlipsFound} found / {flipAudit.totalFlipsRepaired} repaired
+              </strong>
+            </span>
+          )}
+          {anatomyGate && (
+            <span>
+              ANATOMY{' '}
+              <strong className={anatomyGate.status === 'CLEAN' ? 'text-[#6ec382]' : 'text-[#f08080]'}>
+                {anatomyGate.status === 'CLEAN' ? 'CLEAN' : `FAIL (${anatomyGate.totalViolations})`}
+              </strong>
+            </span>
+          )}
           {rightPose.roundDeltaDeg !== null && (
             <span className="text-[#f5cb84]">
               Pass-1 delta {rightPose.roundDeltaDeg.toFixed(1)}°

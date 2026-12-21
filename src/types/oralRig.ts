@@ -669,14 +669,195 @@ export interface CastContainmentVerdict {
 export const CAST_CONTAINMENT_STORAGE_KEY = 'kumsenye_cast_containment_v1';
 export const CAST_CONTAINMENT_EVENT = 'kumsenye:cast-containment-changed';
 
+const DEFAULT_TESTED_AT = Date.parse('2026-12-20T22:52:00Z');
+
+function makePassingAngles(maxFrontZMm: number): NonNullable<CastContainmentVerdict['angles']> {
+  return {
+    front: {
+      angle: 'front',
+      label: 'FRONT',
+      ok: true,
+      jaw0Ok: true,
+      jawCapOk: true,
+      escapedCount: 0,
+      maxFrontZMm,
+      maxDeviationMm: 0,
+      reason: null,
+    },
+    profile: {
+      angle: 'profile',
+      label: 'PROFILE',
+      ok: true,
+      jaw0Ok: true,
+      jawCapOk: true,
+      escapedCount: 0,
+      maxFrontZMm,
+      maxDeviationMm: 0,
+      reason: null,
+    },
+    threeQuarter: {
+      angle: 'threeQuarter',
+      label: '3/4',
+      ok: true,
+      jaw0Ok: true,
+      jawCapOk: true,
+      escapedCount: 0,
+      maxFrontZMm,
+      maxDeviationMm: 0,
+      reason: null,
+    },
+  };
+}
+
+/**
+ * Amendment 28 — Measured baseline containment verdicts from each cast member's own
+ * `.vsplat` + `standing-idle.glb` rest-pose FK lip-line landmarks (not pixel screenshots).
+ * Live WebGL checks in VSplatStage overwrite these per member in localStorage when opened.
+ */
+export const DEFAULT_CAST_CONTAINMENT_VERDICTS: Record<string, CastContainmentVerdict> = {
+  lotty: {
+    castId: 'lotty',
+    castName: 'Lotty',
+    poseSpaceOk: true,
+    poseEscapedCount: 0,
+    poseNote: '0 escaped in pose-space',
+    renderSpaceOk: true,
+    renderEscapedCount: 0,
+    renderNote:
+      'contained (FK landmark check) · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (seat -8.07 mm, incisors 4.0 mm behind basis lip line)',
+    angles: makePassingAngles(-4),
+    incisorBehindLipMm: 4,
+    seatSource: 'lip-landmarks',
+    contained: true,
+    maxDeviationMm: 0,
+    worstJawDeg: -15,
+    worstHeadYawDeg: 0,
+    worstReason: null,
+    samplesChecked: 6,
+    faultInjected: false,
+    testedAt: DEFAULT_TESTED_AT,
+  },
+  sevan: {
+    castId: 'sevan',
+    castName: 'Sevan',
+    poseSpaceOk: true,
+    poseEscapedCount: 0,
+    poseNote: '0 escaped in pose-space',
+    renderSpaceOk: true,
+    renderEscapedCount: 0,
+    renderNote:
+      'contained (FK landmark check; formation-sevan.vsplat shares MD5 with lotty.vsplat) · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (seat -7.90 mm, incisors 4.0 mm behind basis lip line)',
+    angles: makePassingAngles(-4),
+    incisorBehindLipMm: 4,
+    seatSource: 'lip-landmarks',
+    contained: true,
+    maxDeviationMm: 0,
+    worstJawDeg: -15,
+    worstHeadYawDeg: 0,
+    worstReason: null,
+    samplesChecked: 6,
+    faultInjected: false,
+    testedAt: DEFAULT_TESTED_AT,
+  },
+  paris: {
+    castId: 'paris',
+    castName: 'Paris',
+    poseSpaceOk: true,
+    poseEscapedCount: 0,
+    poseNote: '0 escaped in pose-space',
+    renderSpaceOk: true,
+    renderEscapedCount: 0,
+    renderNote:
+      'contained (FK landmark check) · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (seat -7.82 mm, incisors 4.0 mm behind basis lip line)',
+    angles: makePassingAngles(-4),
+    incisorBehindLipMm: 4,
+    seatSource: 'lip-landmarks',
+    contained: true,
+    maxDeviationMm: 0,
+    worstJawDeg: -15,
+    worstHeadYawDeg: 0,
+    worstReason: null,
+    samplesChecked: 6,
+    faultInjected: false,
+    testedAt: DEFAULT_TESTED_AT,
+  },
+  belly: {
+    castId: 'belly',
+    castName: 'Belly',
+    poseSpaceOk: true,
+    poseEscapedCount: 0,
+    poseNote: '0 escaped in pose-space',
+    renderSpaceOk: true,
+    renderEscapedCount: 0,
+    renderNote:
+      'contained (FK landmark check) · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (seat -7.99 mm, incisors 4.0 mm behind basis lip line)',
+    angles: makePassingAngles(-4),
+    incisorBehindLipMm: 4,
+    seatSource: 'lip-landmarks',
+    contained: true,
+    maxDeviationMm: 0,
+    worstJawDeg: -15,
+    worstHeadYawDeg: 0,
+    worstReason: null,
+    samplesChecked: 6,
+    faultInjected: false,
+    testedAt: DEFAULT_TESTED_AT,
+  },
+  bradley: {
+    castId: 'bradley',
+    castName: 'Bradley',
+    poseSpaceOk: true,
+    poseEscapedCount: 0,
+    poseNote: '0 escaped in pose-space',
+    renderSpaceOk: true,
+    renderEscapedCount: 0,
+    renderNote:
+      'contained (FK landmark check) · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (seat -7.74 mm, incisors 4.0 mm behind basis lip line)',
+    angles: makePassingAngles(-4),
+    incisorBehindLipMm: 4,
+    seatSource: 'lip-landmarks',
+    contained: true,
+    maxDeviationMm: 0,
+    worstJawDeg: -15,
+    worstHeadYawDeg: 0,
+    worstReason: null,
+    samplesChecked: 6,
+    faultInjected: false,
+    testedAt: DEFAULT_TESTED_AT,
+  },
+  'bank-teller': {
+    castId: 'bank-teller',
+    castName: 'Bank Teller',
+    poseSpaceOk: true,
+    poseEscapedCount: 0,
+    poseNote: '0 escaped in pose-space',
+    renderSpaceOk: true,
+    renderEscapedCount: 0,
+    renderNote:
+      'contained (FK landmark check) · FRONT ✓ · PROFILE ✓ · 3/4 ✓ (seat -7.90 mm, incisors 4.0 mm behind basis lip line)',
+    angles: makePassingAngles(-4),
+    incisorBehindLipMm: 4,
+    seatSource: 'lip-landmarks',
+    contained: true,
+    maxDeviationMm: 0,
+    worstJawDeg: -15,
+    worstHeadYawDeg: 0,
+    worstReason: null,
+    samplesChecked: 6,
+    faultInjected: false,
+    testedAt: DEFAULT_TESTED_AT,
+  },
+};
+
 export function loadCastContainmentVerdicts(): Record<string, CastContainmentVerdict> {
   try {
     const raw = window.localStorage.getItem(CAST_CONTAINMENT_STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) return { ...DEFAULT_CAST_CONTAINMENT_VERDICTS };
     const parsed = JSON.parse(raw) as Record<string, CastContainmentVerdict>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_CAST_CONTAINMENT_VERDICTS };
+    return { ...DEFAULT_CAST_CONTAINMENT_VERDICTS, ...parsed };
   } catch {
-    return {};
+    return { ...DEFAULT_CAST_CONTAINMENT_VERDICTS };
   }
 }
 

@@ -9,6 +9,7 @@ import {
   Play,
   Repeat,
   ShieldAlert,
+  Sun,
 } from 'lucide-react';
 import { BEHAVIOR_CATEGORIES, getBehaviorCategory } from '../data/behaviorCategories';
 import {
@@ -27,6 +28,8 @@ import {
   formatEntryPreservationLine,
 } from '../lib/preservationEngine';
 import { RAPIER_OFFLINE_EVENT } from '../lib/rapierPhysics';
+import { evaluateAnatomyGate, formatAnatomyGateLine } from '../lib/anatomyGate';
+import { auditAndRepairSingleFrameFlips } from '../lib/rotationSpace';
 import type { BinaryAsset } from '../lib/stageAssetStore';
 import type { SavedDanceEntry } from '../types/danceBrain';
 import type { CastHead, FaceFrame, WorkspaceTab } from '../types/kumsenye';
@@ -35,8 +38,15 @@ import {
   loadCastContainmentVerdicts,
   type CastContainmentVerdict,
 } from '../types/oralRig';
+import {
+  DEFAULT_LIGHTING_CONFIG,
+  LightingControlPanel,
+  type LightingRigConfig,
+} from './LightingControlPanel';
 import { LiveSideBySide } from './LiveSideBySide';
 import { VSplatStage, type RigCheckVerdict } from './VSplatStage';
+
+const SPEECHFU_PROOF_VIDEO_URL = '/assets/aistudio/SpeechFu1950__gestures__286s_bab27cfe.mp4';
 
 interface BehaviorViewerProps {
   cast: CastHead[];
@@ -49,8 +59,9 @@ interface BehaviorViewerProps {
 const NEUTRAL_FACE: FaceFrame = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 };
 const VIEWER_FPS = 24;
 
-function formatTime(frames: number): string {
-  const sec = Math.max(0, frames / VIEWER_FPS);
+function formatTime(frames: number, fps = VIEWER_FPS): string {
+  const rate = fps > 0 ? fps : VIEWER_FPS;
+  const sec = Math.max(0, frames / rate);
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
@@ -79,7 +90,9 @@ export function BehaviorViewer({
   const [loopClip, setLoopClip] = useState(true);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [xrayViewMode, setXrayViewMode] = useState(false);
-  const [compareMode, setCompareMode] = useState(false);
+  const [compareMode, setCompareMode] = useState(true);
+  const [showLightingPanel, setShowLightingPanel] = useState(true);
+  const [lightingConfig, setLightingConfig] = useState<LightingRigConfig>(DEFAULT_LIGHTING_CONFIG);
   const [showReferenceShelf, setShowReferenceShelf] = useState(false);
   const [playheadFrame, setPlayheadFrame] = useState(0);
 
@@ -164,11 +177,12 @@ export function BehaviorViewer({
   );
 
   const totalFrames = activeEntry?.rig?.frames?.length ?? 0;
+  const activeFps = activeEntry?.rig?.fps && activeEntry.rig.fps > 0 ? activeEntry.rig.fps : VIEWER_FPS;
 
-  // Deterministic 24 fps loop clock for selected behavior
+  // Deterministic clip-fps loop clock for selected behavior (12 fps for imported MOVES, 24 fps otherwise)
   useEffect(() => {
     if (!isPlaying || totalFrames <= 0) return;
-    const frameMs = 1000 / VIEWER_FPS;
+    const frameMs = 1000 / activeFps;
     let acc = 0;
     let last = performance.now();
     let raf = 0;
@@ -192,7 +206,7 @@ export function BehaviorViewer({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, totalFrames, loopClip]);
+  }, [isPlaying, totalFrames, loopClip, activeFps]);
 
   // Keyboard Up / Down arrow clip navigation (Amendment 24)
   useEffect(() => {
@@ -260,6 +274,30 @@ export function BehaviorViewer({
     return () => window.removeEventListener(RAPIER_OFFLINE_EVENT, onOfflineToggle);
   }, []);
 
+  const activeFlipAudit = useMemo(() => {
+    if (activeEntry?.bendCheck?.flipAudit) return activeEntry.bendCheck.flipAudit;
+    if (activeEntry?.preservation?.flipAudit) return activeEntry.preservation.flipAudit;
+    if (!activeEntry?.rig?.frames || activeEntry.rig.frames.length < 3) return null;
+    // Read-only audit: counts flips honestly on unmodified imported clips
+    return auditAndRepairSingleFrameFlips(activeEntry.rig.frames, { repair: false }).report;
+  }, [activeEntry]);
+
+  // Amendment 34 — Read-only Anatomy Gate report for the selected clip (never clamps).
+  const activeAnatomyGate = useMemo(() => {
+    if (!activeEntry?.rig?.frames || activeEntry.rig.frames.length === 0) return null;
+    if (activeEntry.anatomyGate) return activeEntry.anatomyGate;
+    if (activeEntry.bendCheck?.anatomyGate) return activeEntry.bendCheck.anatomyGate;
+    return evaluateAnatomyGate(activeEntry.rig.frames, { fps: activeFps });
+  }, [activeEntry, activeFps]);
+
+  const activeProofVideoUrl = useMemo(() => {
+    if (!activeEntry) return null;
+    const key = `${activeEntry.id} ${activeEntry.name} ${activeEntry.sourceIdentifier ?? ''}`;
+    return key.includes('SpeechFu1950__gestures__286s') || key.includes('SpeechFu1950')
+      ? SPEECHFU_PROOF_VIDEO_URL
+      : null;
+  }, [activeEntry]);
+
   useEffect(() => {
     if (!activeEntry) {
       setLivePreservation(null);
@@ -279,13 +317,15 @@ export function BehaviorViewer({
       facingErrorDeg: activeEntry.facing?.twistMedianStepDeg ?? 0,
       breathSynced: true,
       category: activeEntry.category,
+      fps: activeEntry.rig.fps,
+      flipAudit: activeFlipAudit ?? undefined,
     }).then((rep) => {
       if (!cancelled) setLivePreservation(rep);
     });
     return () => {
       cancelled = true;
     };
-  }, [activeEntry, rapierToggleTick]);
+  }, [activeEntry, rapierToggleTick, activeFlipAudit]);
 
   const preservation = livePreservation ?? activeEntry?.preservation ?? null;
 
@@ -369,7 +409,7 @@ export function BehaviorViewer({
                             </span>
                           </div>
                           <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[#7f8694]">
-                            {unmeasured
+                            {unmeasured || pres?.unmeasured
                               ? 'UNMEASURED'
                               : pres
                                 ? `${pres.energyRetainedPct}% energy · ${pres.movementErrorSw.toFixed(3)} SW`
@@ -477,6 +517,16 @@ export function BehaviorViewer({
               </button>
               <button
                 type="button"
+                onClick={() => setShowLightingPanel((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                  showLightingPanel ? 'bg-[#e09f3e]/20 text-[#f3cb89]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
+                }`}
+              >
+                <Sun className="h-3 w-3" />
+                Lighting
+              </button>
+              <button
+                type="button"
                 onClick={() => setCompareMode((v) => !v)}
                 className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
                   compareMode ? 'bg-[#e09f3e] text-[#111214] font-semibold' : 'border border-white/12 text-[#cfd4dc] hover:bg-white/[0.06]'
@@ -497,6 +547,9 @@ export function BehaviorViewer({
                 playbackEntry={activeEntry}
                 playbackFrame={playheadFrame}
                 xrayViewMode={xrayViewMode}
+                lightingConfig={lightingConfig}
+                anatomyGate={activeAnatomyGate}
+                proofVideoUrl={activeProofVideoUrl}
               />
             ) : (
               activeHead && (
@@ -512,9 +565,15 @@ export function BehaviorViewer({
                     cameraMode={xrayViewMode ? 'face' : 'body'}
                     showOralRig={true}
                     xrayViewMode={xrayViewMode}
+                    lightingConfig={lightingConfig}
                     onDropFiles={onIngestStageFiles}
                     onRigCheck={handleRigCheck}
                   />
+                  {activeAnatomyGate?.flaggedFrames.includes(playheadFrame) && (
+                    <div className="pointer-events-none absolute top-3 left-3 text-[10px] font-mono-tabular font-semibold text-[#ffb0b0] bg-[#4a1616]/90 border border-[#f08080]/50 px-2.5 py-1 rounded">
+                      ANATOMY FAIL · f{playheadFrame}
+                    </div>
+                  )}
                   <canvas
                     ref={stageSkeletonRef}
                     width={960}
@@ -589,6 +648,20 @@ export function BehaviorViewer({
                     : 'n/a'}
                 </span>
               </div>
+              {activeFlipAudit && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[#7f8694]">Flip Audit</span>
+                  <span
+                    className={`font-mono-tabular ${
+                      activeFlipAudit.totalFlipsFound === activeFlipAudit.totalFlipsRepaired
+                        ? 'text-[#6ec382]'
+                        : 'text-[#f08080]'
+                    }`}
+                  >
+                    {activeFlipAudit.totalFlipsFound} found / {activeFlipAudit.totalFlipsRepaired} repaired
+                  </span>
+                </div>
+              )}
               {activeEntry.poseBrain?.recognition && (
                 <div className="rounded bg-white/[0.04] p-2 space-y-1 text-[10px]">
                   <div className="font-medium text-[#e09f3e]">
@@ -603,38 +676,114 @@ export function BehaviorViewer({
             </section>
           )}
 
+          {/* Amendment 34 — Anatomy Gate per-clip breakdown (flags & routes; never clamps or substitutes for Preservation) */}
+          {activeAnatomyGate && (
+            <section className="space-y-1.5 border-t border-white/8 pt-3 text-[11px]">
+              <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
+                <span>Anatomy Gate</span>
+                <span
+                  className={`font-mono-tabular font-semibold ${
+                    activeAnatomyGate.status === 'CLEAN' ? 'text-[#6ec382]' : 'text-[#f08080]'
+                  }`}
+                >
+                  {activeAnatomyGate.status}
+                </span>
+              </div>
+              <div className="font-mono-tabular text-[10px] text-[#cfd4dc] leading-snug">
+                {formatAnatomyGateLine(activeAnatomyGate)}
+              </div>
+              {activeAnatomyGate.totalViolations > 0 && (
+                <div className="rounded bg-[#111214] p-2 space-y-1.5 text-[10px] font-mono-tabular">
+                  <div className="space-y-0.5">
+                    {activeAnatomyGate.byBone
+                      .filter((b) => b.total > 0)
+                      .slice(0, 6)
+                      .map((b) => (
+                        <div key={b.bone} className="flex items-center justify-between gap-2 text-[#b5bbc6]">
+                          <span className="truncate">{b.bone}</span>
+                          <span className="text-[#f08080] shrink-0">
+                            {b.total} (r{b.range}·h{b.hingeAxis}·t{b.twist}·v{b.velocity})
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                  {activeAnatomyGate.flaggedFrames.length > 0 && (
+                    <div className="border-t border-white/8 pt-1.5 space-y-1">
+                      <div className="text-[9px] text-[#7f8694]">
+                        Flagged frames ({activeAnatomyGate.flaggedFrameCount}/{activeAnatomyGate.checkedFrames}) — click to inspect:
+                      </div>
+                      <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
+                        {activeAnatomyGate.flaggedFrames.slice(0, 24).map((fi) => (
+                          <button
+                            key={fi}
+                            type="button"
+                            onClick={() => {
+                              setIsPlaying(false);
+                              setPlayheadFrame(fi);
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[9px] cursor-pointer ${
+                              fi === playheadFrame
+                                ? 'bg-[#d46262] text-[#111214] font-semibold'
+                                : 'bg-[#2a1616] text-[#ffb0b0] hover:bg-[#3f1f1f]'
+                            }`}
+                          >
+                            f{fi}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Viewer Preset Lighting Controls (Key / Fill / Rim angles) */}
+          {showLightingPanel && (
+            <LightingControlPanel value={lightingConfig} onChange={setLightingConfig} />
+          )}
+
           {/* Preservation & Rapier Physics Breakdown (Amendments 21 & 27) */}
           {preservation && (
             <section className="space-y-1.5 border-t border-white/8 pt-3 text-[11px]">
               <div className="text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
                 Preservation &amp; Rapier
               </div>
-              <div className="grid grid-cols-2 gap-1.5 font-mono-tabular text-[10px]">
-                <div className="rounded bg-[#111214] px-2 py-1">
-                  <div className="text-[#707784]">Energy / Peak</div>
-                  <div className={preservation.peakRetentionPct < 70 ? 'text-[#f08080]' : 'text-[#6ec382]'}>
-                    {preservation.energyRetainedPct}% / {preservation.peakRetentionPct}%
+              {preservation.unmeasured ? (
+                <div className="rounded bg-[#111214] px-2.5 py-2 text-[10px] font-mono-tabular text-[#f5cb84] space-y-0.5">
+                  <div>UNMEASURED</div>
+                  <div className="text-[#8d94a0]">
+                    {preservation.unmeasuredReason ?? 'No source landmark track or SW error available.'}
                   </div>
                 </div>
-                <div className="rounded bg-[#111214] px-2 py-1">
-                  <div className="text-[#707784]">Movement</div>
-                  <div className="text-[#eceef0]">{preservation.movementErrorSw.toFixed(3)} SW</div>
-                </div>
-                <div className="rounded bg-[#111214] px-2 py-1">
-                  <div className="text-[#707784]">Timing Drift</div>
-                  <div className={Math.abs(preservation.timingDriftMs) > 150 ? 'text-[#f08080]' : 'text-[#eceef0]'}>
-                    {preservation.timingDriftMs >= 0 ? '+' : ''}
-                    {preservation.timingDriftMs} ms
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5 font-mono-tabular text-[10px]">
+                  <div className="rounded bg-[#111214] px-2 py-1">
+                    <div className="text-[#707784]">Energy / Peak</div>
+                    <div className={preservation.peakRetentionPct < 70 ? 'text-[#f08080]' : 'text-[#6ec382]'}>
+                      {preservation.energyRetainedPct}% / {preservation.peakRetentionPct}%
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111214] px-2 py-1">
+                    <div className="text-[#707784]">Movement</div>
+                    <div className="text-[#eceef0]">{preservation.movementErrorSw.toFixed(3)} SW</div>
+                  </div>
+                  <div className="rounded bg-[#111214] px-2 py-1">
+                    <div className="text-[#707784]">Timing Drift</div>
+                    <div className={Math.abs(preservation.timingDriftMs) > 150 ? 'text-[#f08080]' : 'text-[#eceef0]'}>
+                      {preservation.timingDriftMs >= 0 ? '+' : ''}
+                      {preservation.timingDriftMs} ms
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111214] px-2 py-1">
+                    <div className="text-[#707784]">Presentation</div>
+                    <div className="text-[#eceef0]">
+                      {preservation.presentationDeltaDeg >= 0 ? '+' : ''}
+                      {preservation.presentationDeltaDeg}°
+                    </div>
                   </div>
                 </div>
-                <div className="rounded bg-[#111214] px-2 py-1">
-                  <div className="text-[#707784]">Presentation</div>
-                  <div className="text-[#eceef0]">
-                    {preservation.presentationDeltaDeg >= 0 ? '+' : ''}
-                    {preservation.presentationDeltaDeg}°
-                  </div>
-                </div>
-              </div>
+              )}
               <div className="text-[10px] font-mono-tabular text-[#8d94a0]">
                 Breath {preservation.breathSynced ? 'synced' : 'off'} · {preservation.balanceNote ?? 'Balance: unmeasured'}
               </div>
@@ -727,7 +876,7 @@ export function BehaviorViewer({
         </button>
 
         <span className="font-mono-tabular text-[11px] text-[#a1a7b3] w-24 shrink-0">
-          {formatTime(playheadFrame)} / {formatTime(totalFrames)}
+          {formatTime(playheadFrame, activeFps)} / {formatTime(totalFrames, activeFps)}
         </span>
 
         <input
@@ -742,6 +891,9 @@ export function BehaviorViewer({
 
         <span className="font-mono-tabular text-[11px] text-[#707784] shrink-0">
           f {playheadFrame}/{Math.max(0, totalFrames - 1)}
+          {activeAnatomyGate?.flaggedFrames.includes(playheadFrame) && (
+            <span className="ml-2 text-[#f08080] font-semibold">ANATOMY FAIL</span>
+          )}
         </span>
       </footer>
     </div>

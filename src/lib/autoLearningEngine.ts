@@ -11,6 +11,8 @@ import type {
   RigLibraryEntry,
 } from '../types/kumsenye';
 import type { RigCheckVerdict } from '../components/VSplatStage';
+import { evaluateAnatomyGate } from './anatomyGate';
+import { slerpEulerDeg } from './rotationSpace';
 
 export type MachineStateWord =
   | 'NEW BRAIN'
@@ -205,6 +207,15 @@ export function evaluateClipAutoCheck(
   }
   if (activeRigCheck && activeRigCheck.status === 'fail') {
     failReasons.push(`model rig fail (${activeRigCheck.unmappedBones.length + activeRigCheck.unmovedBones.length} bones)`);
+  }
+
+  // Amendment 34 — Anatomy Gate: flag & route out of learned/trusted totals (never silently clamp).
+  const anatomyGate =
+    entry.anatomyGate ??
+    entry.bendCheck?.anatomyGate ??
+    (frames.length > 0 ? evaluateAnatomyGate(frames, { fps: entry.rig?.fps || 24 }) : null);
+  if (anatomyGate && anatomyGate.status === 'ANATOMY FAIL') {
+    failReasons.push(`ANATOMY FAIL (${anatomyGate.totalViolations} violations)`);
   }
 
   // Check that body frames actually carry non-zero bone angles so dead rigs never look learned
@@ -485,7 +496,8 @@ export function buildStrungReel(
 
   for (let i = 0; i < ranked.length; i += 1) {
     const bodyEntry = ranked[i];
-    const dur = Math.max(12, bodyEntry.rig.frames.length);
+    const clipFps = bodyEntry.rig.fps > 0 ? bodyEntry.rig.fps : 24;
+    const dur = Math.max(12, Math.round(bodyEntry.rig.frames.length * (24 / clipFps)));
     const faceRig = usableFaces.length > 0 ? usableFaces[i % usableFaces.length] : null;
     // Honest separate face confidence: derived strictly from whether the rig carries real frames
     const faceConfidencePct = faceRig
@@ -516,19 +528,6 @@ export function buildStrungReel(
   };
 }
 
-function lerpEuler(
-  a: [number, number, number] | undefined,
-  b: [number, number, number] | undefined,
-  t: number
-): [number, number, number] {
-  const ax = a?.[0] ?? 0;
-  const ay = a?.[1] ?? 0;
-  const az = a?.[2] ?? 0;
-  const bx = b?.[0] ?? 0;
-  const by = b?.[1] ?? 0;
-  const bz = b?.[2] ?? 0;
-  return [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t];
-}
 
 /** Samples the visual strung reel at globalFrame WITHOUT mutating any source clip data. */
 export function sampleStrungReelAtFrame(
@@ -548,7 +547,12 @@ export function sampleStrungReelAtFrame(
   }
   const seg = reel.segments[segIdx];
   const localFrame = Math.max(0, Math.min(seg.durationFrames - 1, f - seg.startFrame));
-  const srcFrame = seg.bodyEntry.rig.frames[localFrame];
+  const segFps = seg.bodyEntry.rig.fps > 0 ? seg.bodyEntry.rig.fps : 24;
+  const srcFrameIdx = Math.max(
+    0,
+    Math.min(seg.bodyEntry.rig.frames.length - 1, Math.floor((localFrame * segFps) / 24))
+  );
+  const srcFrame = seg.bodyEntry.rig.frames[srcFrameIdx];
   let bodyPose: BodyBoneEulerMap | null = srcFrame?.body ?? null;
   let pelvisT: [number, number, number] | null = srcFrame?.__pelvisT ?? null;
   let inSeam = false;
@@ -558,7 +562,12 @@ export function sampleStrungReelAtFrame(
   if (seg.crossfadeFrames > 0 && reel.segments.length > 1 && localFrame >= seamStart) {
     inSeam = true;
     const nextSeg = reel.segments[(segIdx + 1) % reel.segments.length];
-    const nextFrame = nextSeg.bodyEntry.rig.frames[Math.min(nextSeg.bodyEntry.rig.frames.length - 1, localFrame - seamStart)];
+    const nextFps = nextSeg.bodyEntry.rig.fps > 0 ? nextSeg.bodyEntry.rig.fps : 24;
+    const nextIdx = Math.min(
+      nextSeg.bodyEntry.rig.frames.length - 1,
+      Math.floor(((localFrame - seamStart) * nextFps) / 24)
+    );
+    const nextFrame = nextSeg.bodyEntry.rig.frames[nextIdx];
     const alpha = (localFrame - seamStart + 1) / (seg.crossfadeFrames + 1);
     if (srcFrame?.body && nextFrame?.body) {
       const blended: BodyBoneEulerMap = {};
@@ -567,7 +576,7 @@ export function sampleStrungReelAtFrame(
         ...(Object.keys(nextFrame.body) as BodyBoneName[]),
       ]);
       for (const k of keys) {
-        blended[k] = lerpEuler(srcFrame.body[k], nextFrame.body[k], alpha);
+        blended[k] = slerpEulerDeg(srcFrame.body[k], nextFrame.body[k], alpha);
       }
       bodyPose = blended;
     }

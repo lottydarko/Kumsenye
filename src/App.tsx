@@ -720,8 +720,12 @@ export default function App() {
           const shelves = Object.entries(res.shelfBreakdown)
             .map(([k, v]) => `${k} ${v.toFixed(0)}s`)
             .join(' · ');
+          const failNote =
+            res.failed.length > 0
+              ? ` · ${res.failed.length} failed (${res.failed.map((f) => `${f.id}: ${f.reason}`).join('; ')})`
+              : '';
           notify(
-            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}.`
+            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}${failNote}.`
           );
           return;
         }

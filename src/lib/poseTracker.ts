@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BodyBoneEulerMap, BodyBoneName, BodyFraming } from '../types/kumsenye';
 import { BODY_TRACKED_BONES } from '../types/kumsenye';
+import { withQuietTfliteInfo } from './faceTracker';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const POSE_MODEL_FULL_URL =
@@ -1026,59 +1027,50 @@ export async function createPoseTracker(
   };
 
   let landmarker: Awaited<ReturnType<VisionModule['PoseLandmarker']['createFromOptions']>> | null = null;
-  const attempts: Array<{ url: string; delegate: 'GPU' | 'CPU' }> = [
-    { url: POSE_MODEL_FULL_URL, delegate: 'GPU' },
-    { url: POSE_MODEL_FULL_URL, delegate: 'CPU' },
-    { url: POSE_MODEL_LITE_URL, delegate: 'GPU' },
-    { url: POSE_MODEL_LITE_URL, delegate: 'CPU' },
-  ];
-  let lastErr: unknown = null;
-  for (const a of attempts) {
-    try {
-      landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: a.url, delegate: a.delegate },
-        ...commonOpts,
-      });
-      break;
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  if (!landmarker) {
-    throw lastErr instanceof Error ? lastErr : new Error('Pose Landmarker failed to load.');
-  }
-
   let secondaryPose: Awaited<ReturnType<VisionModule['PoseLandmarker']['createFromOptions']>> | null = null;
   let handLandmarker: Awaited<ReturnType<VisionModule['HandLandmarker']['createFromOptions']>> | null = null;
 
-  // §4f.1 Secondary lite pose estimator for real ensemble agreement (non-fatal if offline)
-  try {
-    secondaryPose = await vision.PoseLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: POSE_MODEL_LITE_URL, delegate: 'CPU' },
-      runningMode: 'VIDEO',
-      numPoses: 1,
-      minPoseDetectionConfidence: 0.4,
-      minPosePresenceConfidence: 0.4,
-      minTrackingConfidence: 0.4,
-    });
-  } catch {
-    secondaryPose = null;
-  }
+  await withQuietTfliteInfo(async () => {
+    const attempts: Array<{ url: string; delegate: 'GPU' | 'CPU' }> = [
+      { url: POSE_MODEL_FULL_URL, delegate: 'GPU' },
+      { url: POSE_MODEL_FULL_URL, delegate: 'CPU' },
+      { url: POSE_MODEL_LITE_URL, delegate: 'GPU' },
+      { url: POSE_MODEL_LITE_URL, delegate: 'CPU' },
+    ];
+    let lastErr: unknown = null;
+    for (const a of attempts) {
+      try {
+        landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: a.url, delegate: a.delegate },
+          ...commonOpts,
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!landmarker) {
+      throw lastErr instanceof Error ? lastErr : new Error('Pose Landmarker failed to load.');
+    }
 
-  // §4e HandLandmarker 21-landmark left/right tracker (graceful fallback if asset blocked)
-  try {
-    handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'GPU' },
-      runningMode: 'VIDEO',
-      numHands: 2,
-      minHandDetectionConfidence: 0.38,
-      minHandPresenceConfidence: 0.38,
-      minTrackingConfidence: 0.38,
-    });
-  } catch {
+    // §4f.1 Secondary lite pose estimator for real ensemble agreement (non-fatal if offline)
+    try {
+      secondaryPose = await vision.PoseLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: POSE_MODEL_LITE_URL, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numPoses: 1,
+        minPoseDetectionConfidence: 0.4,
+        minPosePresenceConfidence: 0.4,
+        minTrackingConfidence: 0.4,
+      });
+    } catch {
+      secondaryPose = null;
+    }
+
+    // §4e HandLandmarker 21-landmark left/right tracker (graceful fallback if asset blocked)
     try {
       handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'CPU' },
+        baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'GPU' },
         runningMode: 'VIDEO',
         numHands: 2,
         minHandDetectionConfidence: 0.38,
@@ -1086,9 +1078,20 @@ export async function createPoseTracker(
         minTrackingConfidence: 0.38,
       });
     } catch {
-      handLandmarker = null;
+      try {
+        handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'CPU' },
+          runningMode: 'VIDEO',
+          numHands: 2,
+          minHandDetectionConfidence: 0.38,
+          minHandPresenceConfidence: 0.38,
+          minTrackingConfidence: 0.38,
+        });
+      } catch {
+        handLandmarker = null;
+      }
     }
-  }
+  });
 
   let lastTimestampMs = -1;
   let frameCounter = 0;

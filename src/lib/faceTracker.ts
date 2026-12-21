@@ -528,28 +528,42 @@ function blendCurve(v: number, deadzone: number, gamma: number, gain: number): n
   return clamp01(Math.pow((v - deadzone) / Math.max(0.05, 1 - deadzone), gamma) * gain);
 }
 
+let tfliteQuietDepth = 0;
+let savedConsoleError: typeof console.error | null = null;
+
 /**
  * Routes MediaPipe/TFLite's benign startup INFO notices out of console.error
  * so genuine errors still surface untouched.
  */
-async function withQuietTfliteInfo<T>(fn: () => Promise<T>): Promise<T> {
-  const originalConsoleError = console.error;
-  console.error = (...args: unknown[]) => {
-    const first = typeof args[0] === 'string' ? args[0] : '';
-    if (
-      first.startsWith('INFO: Created TensorFlow Lite') ||
-      first.startsWith('I0000 ') ||
-      first.includes('XNNPACK delegate for CPU')
-    ) {
-      console.info(...args);
-      return;
-    }
-    originalConsoleError(...args);
-  };
+export async function withQuietTfliteInfo<T>(fn: () => Promise<T>): Promise<T> {
+  if (tfliteQuietDepth === 0) {
+    savedConsoleError = console.error;
+    const orig = savedConsoleError;
+    console.error = (...args: unknown[]) => {
+      const msg = args
+        .map((a) => (typeof a === 'string' ? a : ''))
+        .join(' ')
+        .trim();
+      if (
+        msg.startsWith('INFO: Created TensorFlow Lite') ||
+        msg.startsWith('I0000 ') ||
+        msg.includes('XNNPACK delegate for CPU')
+      ) {
+        console.info(...args);
+        return;
+      }
+      orig(...args);
+    };
+  }
+  tfliteQuietDepth += 1;
   try {
     return await fn();
   } finally {
-    console.error = originalConsoleError;
+    tfliteQuietDepth -= 1;
+    if (tfliteQuietDepth === 0 && savedConsoleError) {
+      console.error = savedConsoleError;
+      savedConsoleError = null;
+    }
   }
 }
 

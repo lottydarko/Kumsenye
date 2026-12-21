@@ -17,6 +17,7 @@ import type {
 import type { PoseLandmarkLike, RigRestSnapshot } from './poseTracker';
 import { predictTailFramesPrior } from './poseBrain';
 import { solveFacingCoupled } from './facingSolver';
+import { clampRotationAngleDeg, eulerDegToQuat, quatToEulerDeg } from './rotationSpace';
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -280,68 +281,49 @@ export function applyBiomechanicalProjection(
       ? round3(allDevPcts.reduce((s, v) => s + v, 0) / allDevPcts.length)
       : 0;
 
-  // Apply exact ROM clamps on every frame
+  // Apply rotation-space ROM clamps on every frame (no independent per-axis Euler chopping)
+  const qIdent = new THREE.Quaternion();
   const projected = frames.map((fr) => {
     const nextBody: BodyBoneEulerMap = { ...fr.body };
 
-    // Elbows & knees: [0, 150] magnitude per hinge
+    // Elbows & knees: [0, 150] geodesic magnitude per hinge
     for (const hb of ['lowerarm_l', 'lowerarm_r', 'calf_l', 'calf_r'] as const) {
       const e = nextBody[hb];
       if (!e) continue;
-      nextBody[hb] = [
-        round1(clamp(e[0], -150, 150)),
-        round1(clamp(e[1], -150, 150)),
-        round1(clamp(e[2], -150, 150)),
-      ];
+      nextBody[hb] = clampRotationAngleDeg(e, 150);
     }
 
-    // Shoulders: flexion [-60, 170], abduction [-30, 150]
+    // Shoulders: geodesic magnitude cap in rotation space (165°)
     for (const sb of ['upperarm_l', 'upperarm_r'] as const) {
       const e = nextBody[sb];
       if (!e) continue;
-      nextBody[sb] = [
-        round1(clamp(e[0], -60, 170)),
-        round1(clamp(e[1], -110, 110)),
-        round1(clamp(e[2], -30, 150)),
-      ];
+      nextBody[sb] = clampRotationAngleDeg(e, 165);
     }
 
-    // Hips: flexion [-30, 120], abduction [-20, 60]
+    // Hips: geodesic magnitude cap in rotation space (120°)
     for (const hipB of ['thigh_l', 'thigh_r'] as const) {
       const e = nextBody[hipB];
       if (!e) continue;
-      nextBody[hipB] = [
-        round1(clamp(e[0], -30, 120)),
-        round1(clamp(e[1], -60, 60)),
-        round1(clamp(e[2], -20, 60)),
-      ];
+      nextBody[hipB] = clampRotationAngleDeg(e, 120);
     }
 
-    // Neck: [-40, 40]
+    // Neck: geodesic magnitude cap (40°)
     for (const nb of ['neck_01', 'neck_02'] as const) {
       const e = nextBody[nb];
       if (!e) continue;
-      nextBody[nb] = [
-        round1(clamp(e[0], -40, 40)),
-        round1(clamp(e[1], -40, 40)),
-        round1(clamp(e[2], -40, 40)),
-      ];
+      nextBody[nb] = clampRotationAngleDeg(e, 40);
     }
 
-    // Total spine lean [-25, 50] redistributed as exact 10/15/20/25/30% shares
+    // Total spine lean capped in rotation space (50°) and distributed via SLERP in 10/15/20/25/30% shares
     const topSpine = nextBody.spine_05;
     if (topSpine) {
-      const clampedPitch = clamp(topSpine[0], -25, 50);
-      const clampedYaw = clamp(topSpine[1], -50, 50);
-      const clampedRoll = clamp(topSpine[2], -30, 30);
+      const clampedTop = clampRotationAngleDeg(topSpine, 50);
+      const qTop = eulerDegToQuat(clampedTop);
       let cum = 0;
       SPINE_BONES.forEach((b, idx) => {
         cum += SPINE_DISTRIBUTION[idx];
-        nextBody[b] = [
-          round1(clampedPitch * cum),
-          round1(clampedYaw * cum),
-          round1(clampedRoll * cum),
-        ];
+        const qShare = new THREE.Quaternion().slerpQuaternions(qIdent, qTop, cum).normalize();
+        nextBody[b] = quatToEulerDeg(qShare);
       });
     }
 

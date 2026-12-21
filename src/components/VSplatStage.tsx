@@ -27,6 +27,11 @@ import type {
 } from '../types/kumsenye';
 import { buildRigRestSnapshot, type RigRestSnapshot } from '../lib/poseTracker';
 import {
+  DEFAULT_LIGHTING_CONFIG,
+  type LightAngleConfig,
+  type LightingRigConfig,
+} from './LightingControlPanel';
+import {
   CANON_LOTTY_SEAT_Z_MM,
   freezeLottyCanonTeeth,
   getCastOralProfile,
@@ -1135,6 +1140,8 @@ interface VSplatStageProps {
   nearWhisperBreak?: boolean;
   /** Am 25 / §10 — brief bone highlight markers for live Frame Lab / Confidence Voice feedback. */
   highlightBones?: BodyBoneName[];
+  /** Optional Viewer 3-point lighting rig configuration (key / fill / rim angles & intensities). */
+  lightingConfig?: LightingRigConfig;
   onStageApi?: (api: VSplatStageApi | null) => void;
 }
 
@@ -1293,6 +1300,7 @@ export function VSplatStage({
   enableBreath = true,
   nearWhisperBreak = false,
   highlightBones,
+  lightingConfig,
   onStageApi,
 }: VSplatStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1418,6 +1426,8 @@ export function VSplatStage({
   nearWhisperBreakRef.current = nearWhisperBreak;
   const highlightBonesRef = useRef<BodyBoneName[] | undefined>(highlightBones);
   highlightBonesRef.current = highlightBones;
+  const lightingConfigRef = useRef<LightingRigConfig>(lightingConfig ?? DEFAULT_LIGHTING_CONFIG);
+  lightingConfigRef.current = lightingConfig ?? DEFAULT_LIGHTING_CONFIG;
   const breathClockRef = useRef<{ phase: number; effortEma: number; lastPose?: BodyBoneEulerMap | null }>({
     phase: 0,
     effortEma: 0,
@@ -1743,8 +1753,8 @@ export function VSplatStage({
     lipNodes.frustumCulled = false;
     scene.add(lipNodes);
 
-    // Key & fill lights illuminate the front face side (updated dynamically to track head forward)
-    // so teeth, gums, and tongue shade naturally instead of rendering pitch-black back-lit.
+    // Key, fill, and rim lights illuminate the head relative to outward face forward
+    // so presets and angle sliders rotate cleanly around any cast member.
     const stageKeyLight = new THREE.DirectionalLight(0xfff4e4, 2.2);
     stageKeyLight.position.set(0.8, 2.2, -2.4);
     scene.add(stageKeyLight);
@@ -1754,6 +1764,11 @@ export function VSplatStage({
     const oralFrontFill = new THREE.DirectionalLight(0xf6eee4, 0.9);
     oralFrontFill.position.set(-1.1, 1.5, -1.8);
     scene.add(oralFrontFill);
+    scene.add(oralFrontFill.target);
+    const stageRimLight = new THREE.DirectionalLight(0xcfe0ff, 1.25);
+    stageRimLight.position.set(1.4, 2.1, 2.0);
+    scene.add(stageRimLight);
+    scene.add(stageRimLight.target);
 
     // Reusable procedural 3D Oral Rig (28 sculpted teeth + scalloped gums + articulated tongue).
     // Parented directly to the active SplatCharacter when mounted so head + oral assembly share one transform.
@@ -2221,24 +2236,40 @@ export function VSplatStage({
         const mouthOpenEnough = sNow.jawOpen > 0.06 || liveJawDeg > 1.0;
         const showOral = (showOralRigRef.current && mouthOpenEnough) || xrayViewModeRef.current;
 
-        // Keep front key & fill lights aligned with the outward face direction so teeth never go pitch-black.
+        // Keep key, fill, and rim lights aligned with the outward face direction & active preset angles.
         _vLightFwd.copy(faceForwardRef.current);
         if (_vLightFwd.lengthSq() < 1e-6) _vLightFwd.set(0, 0, -1);
         _vLightFwd.normalize();
         _vLightRight.set(-_vLightFwd.z, 0, _vLightFwd.x).normalize();
         _vLightTarget.copy(controls.target);
-        stageKeyLight.target.position.copy(_vLightTarget);
-        stageKeyLight.target.updateMatrixWorld();
-        stageKeyLight.position
-          .copy(_vLightTarget)
-          .addScaledVector(_vLightFwd, 2.2)
-          .addScaledVector(_vLightRight, 0.85);
-        stageKeyLight.position.y += 1.05;
-        oralFrontFill.position
-          .copy(_vLightTarget)
-          .addScaledVector(_vLightFwd, 1.8)
-          .addScaledVector(_vLightRight, -1.05);
-        oralFrontFill.position.y += 0.35;
+
+        const applyLightAngles = (
+          light: THREE.DirectionalLight,
+          cfg: LightAngleConfig,
+          dist: number
+        ) => {
+          const az = cfg.azimuthDeg * DEG_TO_RAD;
+          const el = cfg.elevationDeg * DEG_TO_RAD;
+          const cosEl = Math.cos(el);
+          const fwdAmt = Math.cos(az) * cosEl * dist;
+          const rightAmt = Math.sin(az) * cosEl * dist;
+          const upAmt = Math.sin(el) * dist;
+          light.target.position.copy(_vLightTarget);
+          light.target.updateMatrixWorld();
+          light.position
+            .copy(_vLightTarget)
+            .addScaledVector(_vLightFwd, fwdAmt)
+            .addScaledVector(_vLightRight, rightAmt);
+          light.position.y += upAmt;
+          light.intensity = cfg.intensity;
+          light.color.set(cfg.color);
+        };
+
+        const activeLights = lightingConfigRef.current;
+        stageFillLight.intensity = activeLights.hemiIntensity;
+        applyLightAngles(stageKeyLight, activeLights.key, 2.55);
+        applyLightAngles(oralFrontFill, activeLights.fill, 2.15);
+        applyLightAngles(stageRimLight, activeLights.rim, 2.65);
 
         // Ensure oralHandle.root stays parented to the active character so both share one transform.
         if (oralHandle.root.parent !== ch) {
@@ -2426,9 +2457,9 @@ export function VSplatStage({
 
               const check = verifyOralThreeAngleContainment(oralHandle, liveBasis, {
                 teethConfig: baseOralCfg.teeth,
-                expectedSeatZMm: derivedSeatZ,
-                expectedOffsetXMm: castProfile.offsetXMm,
-                expectedOffsetYMm: castProfile.offsetYMm,
+                expectedSeatZMm: derivedSeatZ / mountScale,
+                expectedOffsetXMm: castProfile.offsetXMm / mountScale,
+                expectedOffsetYMm: castProfile.offsetYMm / mountScale,
               });
 
               const fOk = check.angles.front.ok;
