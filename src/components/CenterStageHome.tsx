@@ -1264,6 +1264,7 @@ export function CenterStageHome({
     : null;
 
   const specialistRooms: { tab: WorkspaceTab; label: string }[] = [
+    { tab: 'action', label: 'Action Builder' },
     { tab: 'mocap', label: 'Mocap' },
     { tab: 'oral', label: 'Oral' },
     { tab: 'brain', label: 'Behavior Brain' },

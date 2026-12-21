@@ -38,6 +38,22 @@ import {
   loadCastContainmentVerdicts,
   type CastContainmentVerdict,
 } from '../types/oralRig';
+import { loadActionMovesCatalog } from '../lib/actionMovesCatalog';
+import {
+  ACTION_FPS,
+  auditActionSequence,
+  computeSequenceDurationFrames,
+  evaluateActionSequenceAtFrame,
+  runRapierFallForBeat,
+} from '../lib/actionSequenceEngine';
+import { ACTION_SEQUENCES_CHANGED_EVENT, listActionSequences } from '../lib/actionSequenceStore';
+import type {
+  ActionCameraId,
+  ActionLearnedMove,
+  ActionRapierFallReport,
+  ActionSequenceSceneFile,
+} from '../types/actionSequence';
+import { ActionStage3D } from './ActionStage3D';
 import {
   DEFAULT_LIGHTING_CONFIG,
   LightingControlPanel,
@@ -54,6 +70,7 @@ interface BehaviorViewerProps {
   sharedIdle: BinaryAsset | null;
   onIngestStageFiles: (files: File[]) => void;
   onOpenRoom: (tab: WorkspaceTab) => void;
+  initialActionSequenceId?: string | null;
 }
 
 const NEUTRAL_FACE: FaceFrame = { jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 };
@@ -73,8 +90,16 @@ export function BehaviorViewer({
   sharedIdle,
   onIngestStageFiles,
   onOpenRoom,
+  initialActionSequenceId = null,
 }: BehaviorViewerProps) {
   const [entries, setEntries] = useState<SavedDanceEntry[]>([]);
+  const [actionSequences, setActionSequences] = useState<ActionSequenceSceneFile[]>([]);
+  const [actionMoves, setActionMoves] = useState<ActionLearnedMove[]>([]);
+  const [actionFallReports, setActionFallReports] = useState<
+    Map<string, ActionRapierFallReport & { trajectoryDropsM?: number[] }>
+  >(new Map());
+  const [selectedActionId, setSelectedActionId] = useState<string | null>(initialActionSequenceId);
+  const [actionCamMode, setActionCamMode] = useState<ActionCameraId | 'auto'>('master');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeCastId, setActiveCastId] = useState<string>(() => {
     const lotty = cast.find((c) => c.id === 'lotty' && sharedVsplats[c.id]);
@@ -106,13 +131,32 @@ export function BehaviorViewer({
     listSavedDances().then((rows) => {
       if (alive) setEntries(rows);
     });
+    void loadActionMovesCatalog().then((m) => {
+      if (alive) setActionMoves(m);
+    });
+    const refreshActions = () => {
+      void listActionSequences().then((seqs) => {
+        if (alive) setActionSequences(seqs);
+      });
+    };
+    refreshActions();
     const onCont = () => setContainmentVerdicts(loadCastContainmentVerdicts());
     window.addEventListener(CAST_CONTAINMENT_EVENT, onCont);
+    window.addEventListener(ACTION_SEQUENCES_CHANGED_EVENT, refreshActions);
     return () => {
       alive = false;
       window.removeEventListener(CAST_CONTAINMENT_EVENT, onCont);
+      window.removeEventListener(ACTION_SEQUENCES_CHANGED_EVENT, refreshActions);
     };
   }, []);
+
+  useEffect(() => {
+    if (initialActionSequenceId) {
+      setSelectedActionId(initialActionSequenceId);
+      setActionCamMode('master');
+      setPlayheadFrame(0);
+    }
+  }, [initialActionSequenceId]);
 
   const activeHead = useMemo(
     () => cast.find((c) => c.id === activeCastId) ?? cast[0],
@@ -163,21 +207,72 @@ export function BehaviorViewer({
 
   // Auto-open directly onto the first learned behavior (Amendment 24: max 2 clicks to watch)
   useEffect(() => {
+    if (selectedActionId) return;
     if (selectedId && entries.some((e) => e.id === selectedId)) return;
     const first = orderedLearned[0] ?? referenceOnlyList[0] ?? null;
     if (first) {
       setSelectedId(first.id);
       setPlayheadFrame(0);
+    } else if (actionSequences.length > 0) {
+      setSelectedActionId(actionSequences[0].id);
+      setPlayheadFrame(0);
     }
-  }, [selectedId, entries, orderedLearned, referenceOnlyList]);
+  }, [selectedActionId, selectedId, entries, orderedLearned, referenceOnlyList, actionSequences]);
 
-  const activeEntry = useMemo(
-    () => entries.find((e) => e.id === selectedId) ?? orderedLearned[0] ?? null,
-    [entries, selectedId, orderedLearned]
+  const activeActionSeq = useMemo(
+    () => (selectedActionId ? actionSequences.find((s) => s.id === selectedActionId) ?? null : null),
+    [actionSequences, selectedActionId]
   );
 
-  const totalFrames = activeEntry?.rig?.frames?.length ?? 0;
-  const activeFps = activeEntry?.rig?.fps && activeEntry.rig.fps > 0 ? activeEntry.rig.fps : VIEWER_FPS;
+  // Step Rapier falls when an Action Sequence is selected in Viewer
+  useEffect(() => {
+    if (!activeActionSeq) {
+      setActionFallReports(new Map());
+      return;
+    }
+    let cancelled = false;
+    const falls = activeActionSeq.beats.filter((b) => b.kind === 'fall');
+    if (falls.length === 0) return;
+    void Promise.all(falls.map((b) => runRapierFallForBeat(b, b.who))).then((res) => {
+      if (cancelled) return;
+      const map = new Map<string, ActionRapierFallReport & { trajectoryDropsM?: number[] }>();
+      for (const r of res) map.set(r.beatId, r);
+      setActionFallReports(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeActionSeq]);
+
+  const actionEvaluation = useMemo(
+    () =>
+      activeActionSeq
+        ? evaluateActionSequenceAtFrame(activeActionSeq, playheadFrame, actionMoves, actionFallReports)
+        : null,
+    [activeActionSeq, playheadFrame, actionMoves, actionFallReports]
+  );
+
+  const actionAudit = useMemo(
+    () =>
+      activeActionSeq
+        ? auditActionSequence(activeActionSeq, actionMoves, Array.from(actionFallReports.values()))
+        : null,
+    [activeActionSeq, actionMoves, actionFallReports]
+  );
+
+  const activeEntry = useMemo(
+    () => (activeActionSeq ? null : entries.find((e) => e.id === selectedId) ?? orderedLearned[0] ?? null),
+    [activeActionSeq, entries, selectedId, orderedLearned]
+  );
+
+  const totalFrames = activeActionSeq
+    ? computeSequenceDurationFrames(activeActionSeq)
+    : activeEntry?.rig?.frames?.length ?? 0;
+  const activeFps = activeActionSeq
+    ? ACTION_FPS
+    : activeEntry?.rig?.fps && activeEntry.rig.fps > 0
+      ? activeEntry.rig.fps
+      : VIEWER_FPS;
 
   // Deterministic clip-fps loop clock for selected behavior (12 fps for imported MOVES, 24 fps otherwise)
   useEffect(() => {
@@ -224,6 +319,7 @@ export function BehaviorViewer({
           e.key === 'ArrowDown'
             ? (curIdx + 1) % list.length
             : (curIdx - 1 + list.length) % list.length;
+        setSelectedActionId(null);
         setSelectedId(list[nextIdx].id);
         setPlayheadFrame(0);
       }
@@ -373,6 +469,48 @@ export function BehaviorViewer({
             </div>
           )}
 
+          {/* Action Sequences (archetype: 'action') */}
+          {actionSequences.length > 0 && (
+            <div className="space-y-1 border-b border-white/8 pb-3">
+              <div className="px-2 flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#e09f3e]">
+                <span>Action Sequences</span>
+                <span className="font-mono-tabular">{actionSequences.length}</span>
+              </div>
+              <div className="space-y-1">
+                {actionSequences.map((seq) => {
+                  const active = seq.id === activeActionSeq?.id;
+                  const durSec = (computeSequenceDurationFrames(seq) / ACTION_FPS).toFixed(1);
+                  return (
+                    <button
+                      key={seq.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedActionId(seq.id);
+                        setActionCamMode('master');
+                        setPlayheadFrame(0);
+                      }}
+                      className={`w-full text-left rounded-md px-2.5 py-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#e09f3e]/18 border border-[#e09f3e]/50 text-[#eceef0]'
+                          : 'border border-transparent hover:bg-white/[0.04] text-[#b5bbc6]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-medium">{seq.title}</span>
+                        <span className="font-mono-tabular text-[10px] text-[#7f8694] shrink-0">
+                          {durSec}s
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[#8d94a0]">
+                        {seq.fighters.map((f) => f.castId).join(' vs ')} · {seq.beats.length} beats
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-4">
             {BEHAVIOR_CATEGORIES.map((cat) => {
               const clips = learnedByCategory[cat.id] ?? [];
@@ -385,7 +523,7 @@ export function BehaviorViewer({
                   </div>
                   <div className="space-y-1">
                     {clips.map((entry) => {
-                      const active = entry.id === activeEntry?.id;
+                      const active = !activeActionSeq && entry.id === activeEntry?.id;
                       const pres = entry.preservation;
                       const unmeasured = !pres && entry.bestScore === null;
                       return (
@@ -393,6 +531,7 @@ export function BehaviorViewer({
                           key={entry.id}
                           type="button"
                           onClick={() => {
+                            setSelectedActionId(null);
                             setSelectedId(entry.id);
                             setPlayheadFrame(0);
                           }}
@@ -471,75 +610,136 @@ export function BehaviorViewer({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-xs text-[#8d94a0]">
-                <span>{activeCatDef?.label ?? 'Behavior'}</span>
+                <span>{activeActionSeq ? 'Action Sequence (archetype: action)' : activeCatDef?.label ?? 'Behavior'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="truncate font-medium text-[#eceef0]">
-                  {activeEntry?.name ?? 'Select a behavior'}
+                  {activeActionSeq?.title ?? activeEntry?.name ?? 'Select a behavior'}
                 </span>
               </div>
-              {activeEntry && (
-                <div className="font-mono-tabular text-[11px] text-[#989fab] truncate">
-                  {formatEntryPreservationLine(activeEntry)}
+              {activeActionSeq ? (
+                <div className="font-mono-tabular text-[11px] text-[#989fab] truncate flex items-center gap-2">
+                  <span>
+                    {activeActionSeq.fighters.map((f) => f.castId).join(' vs ')} · {activeActionSeq.beats.length} beats ·{' '}
+                    {actionCamMode === 'master' ? 'Master Camera' : 'Beat Camera Cuts'}
+                  </span>
+                  {actionAudit && (
+                    <span
+                      className={`font-semibold ${
+                        actionAudit.failedBeatIds.length > 0 ? 'text-[#f08080]' : 'text-[#6ec382]'
+                      }`}
+                    >
+                      · {actionAudit.failedBeatIds.length} FAILED JOIN{actionAudit.failedBeatIds.length === 1 ? '' : 'S'}
+                    </span>
+                  )}
                 </div>
+              ) : (
+                activeEntry && (
+                  <div className="font-mono-tabular text-[11px] text-[#989fab] truncate">
+                    {formatEntryPreservationLine(activeEntry)}
+                  </div>
+                )
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setLoopClip((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
-                  loopClip ? 'bg-[#e09f3e]/20 text-[#f3cb89]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Repeat className="h-3 w-3" />
-                Loop
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSkeleton((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
-                  showSkeleton ? 'bg-[#6ec382]/20 text-[#9be8ac]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Bone className="h-3 w-3" />
-                Skeleton
-              </button>
-              <button
-                type="button"
-                onClick={() => setXrayViewMode((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
-                  xrayViewMode ? 'bg-[#5ea3d9]/20 text-[#9ed0f5]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Eye className="h-3 w-3" />
-                X-Ray Check
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowLightingPanel((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
-                  showLightingPanel ? 'bg-[#e09f3e]/20 text-[#f3cb89]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Sun className="h-3 w-3" />
-                Lighting
-              </button>
-              <button
-                type="button"
-                onClick={() => setCompareMode((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
-                  compareMode ? 'bg-[#e09f3e] text-[#111214] font-semibold' : 'border border-white/12 text-[#cfd4dc] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Columns2 className="h-3 w-3" />
-                Compare
-              </button>
-            </div>
+            {activeActionSeq ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActionCamMode('master')}
+                  className={`rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    actionCamMode === 'master'
+                      ? 'bg-[#e09f3e] text-[#111214] font-semibold'
+                      : 'border border-white/12 text-[#cfd4dc] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  Master Camera
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActionCamMode('auto')}
+                  className={`rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    actionCamMode === 'auto'
+                      ? 'bg-[#e09f3e] text-[#111214] font-semibold'
+                      : 'border border-white/12 text-[#cfd4dc] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  Beat Cuts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenRoom('action')}
+                  className="rounded border border-white/12 px-2.5 py-1 text-[11px] text-[#cfd4dc] hover:bg-white/[0.06] cursor-pointer"
+                >
+                  Edit in Action Builder →
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLoopClip((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    loopClip ? 'bg-[#e09f3e]/20 text-[#f3cb89]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Repeat className="h-3 w-3" />
+                  Loop
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSkeleton((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    showSkeleton ? 'bg-[#6ec382]/20 text-[#9be8ac]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Bone className="h-3 w-3" />
+                  Skeleton
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setXrayViewMode((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    xrayViewMode ? 'bg-[#5ea3d9]/20 text-[#9ed0f5]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  X-Ray Check
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLightingPanel((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    showLightingPanel ? 'bg-[#e09f3e]/20 text-[#f3cb89]' : 'text-[#8d94a0] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Sun className="h-3 w-3" />
+                  Lighting
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompareMode((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${
+                    compareMode ? 'bg-[#e09f3e] text-[#111214] font-semibold' : 'border border-white/12 text-[#cfd4dc] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Columns2 className="h-3 w-3" />
+                  Compare
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 min-h-0 relative rounded-lg overflow-hidden bg-[#0c0d0f]">
-            {compareMode && activeHead ? (
+            {activeActionSeq ? (
+              <ActionStage3D
+                evaluation={actionEvaluation}
+                cast={cast}
+                sharedVsplats={sharedVsplats}
+                sharedIdle={sharedIdle}
+                cameraOverride={actionCamMode}
+                onDropFiles={onIngestStageFiles}
+              />
+            ) : compareMode && activeHead ? (
               <LiveSideBySide
                 castHead={activeHead}
                 vsplatFile={activeVsplat}
@@ -588,34 +788,160 @@ export function BehaviorViewer({
           </div>
         </main>
 
-        {/* RIGHT EVIDENCE PANEL: Source Video/Skeleton + Audit + Preservation + Cast Switcher */}
+        {/* RIGHT EVIDENCE PANEL: Action Beat List + Gaps OR Source Video/Skeleton + Audit */}
         <aside className="w-72 lg:w-80 shrink-0 border-l border-white/6 px-4 py-4 overflow-y-auto space-y-4 bg-[#14161a]">
-          <div className="text-[11px] text-[#cfd4dc] leading-snug border-b border-white/8 pb-3">
-            {BRAIN_PURPOSE_LINE}
-          </div>
-
-          {/* Frame-locked source skeleton preview */}
-          <section className="space-y-1.5">
-            <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
-              <span>Source Track</span>
-              <span className="font-mono-tabular text-[#8d94a0]">
-                {activeEntry ? `${activeEntry.detectionPct.toFixed(1)}% det` : '—'}
-              </span>
-            </div>
-            <div className="aspect-video w-full rounded border border-white/10 bg-[#090a0c] overflow-hidden relative">
-              <canvas
-                ref={evidenceSkeletonRef}
-                width={320}
-                height={180}
-                className="w-full h-full object-contain"
-              />
-              {!currentFrameData?.compact && (
-                <div className="absolute inset-0 flex items-center justify-center text-[10px] text-[#686f7c]">
-                  No preview landmarks saved
+          {activeActionSeq ? (
+            <>
+              <section className="space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#e09f3e]">
+                  <span>Beat List ({activeActionSeq.beats.length})</span>
+                  <span
+                    className={`font-mono-tabular font-semibold ${
+                      (actionAudit?.failedBeatIds.length ?? 0) > 0 ? 'text-[#f08080]' : 'text-[#6ec382]'
+                    }`}
+                  >
+                    {actionAudit?.failedBeatIds.length ?? 0} FAILED ·{' '}
+                    {actionCamMode === 'master' ? 'master' : actionEvaluation?.activeCamera ?? 'auto'}
+                  </span>
                 </div>
+                <div className="space-y-1.5">
+                  {[...activeActionSeq.beats]
+                    .sort((a, b) => a.t - b.t)
+                    .map((beat, idx) => {
+                      const active = playheadFrame >= beat.t && playheadFrame < beat.t + beat.dur;
+                      const joinAudit = actionAudit?.joinAudits.find((j) => j.beatId === beat.id);
+                      const failed = actionAudit?.failedBeatIds.includes(beat.id);
+                      const isLearned = beat.sourceType === 'learned';
+                      const overRetime = beat.retimePct > 150;
+                      return (
+                        <button
+                          key={beat.id}
+                          type="button"
+                          onClick={() => setPlayheadFrame(beat.t)}
+                          className={`w-full text-left rounded border px-2.5 py-2 space-y-1 cursor-pointer transition-colors ${
+                            failed
+                              ? 'border-[#d46262]/65 bg-[#2e1416] text-[#ffd4d4]'
+                              : active
+                                ? 'border-[#e09f3e] bg-[#e09f3e]/16 text-[#eceef0]'
+                                : 'border-white/10 bg-[#101215] text-[#cfd4dc] hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 font-mono-tabular text-[10px]">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[#7f8694]">#{idx + 1}</span>
+                              <span
+                                className={`rounded px-1 py-0.5 font-semibold text-[9px] ${
+                                  isLearned
+                                    ? 'bg-[#6ec382]/20 text-[#9be8ac]'
+                                    : 'bg-[#e09f3e]/22 text-[#f3cb89]'
+                                }`}
+                              >
+                                {isLearned ? 'LEARNED' : 'POSED'}
+                              </span>
+                              {beat.isBridge && (
+                                <span className="rounded px-1 py-0.5 font-semibold text-[9px] bg-[#5ea3d9]/25 text-[#9ed0f5]">
+                                  BRIDGE
+                                </span>
+                              )}
+                              <span className="uppercase text-[#b5bbc6]">{beat.kind}</span>
+                            </div>
+                            <span
+                              className={
+                                failed
+                                  ? 'text-[#f08080] font-bold'
+                                  : overRetime
+                                    ? 'text-[#f3cb89] font-semibold'
+                                    : 'text-[#8d94a0]'
+                              }
+                            >
+                              {failed ? 'FAILED' : `${beat.retimePct}%${overRetime ? '!' : ''}`}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate font-medium">{beat.label}</span>
+                            <span className="font-mono-tabular text-[10px] text-[#7f8694] shrink-0">
+                              f{beat.t}–{beat.t + beat.dur}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-mono-tabular text-[#7f8694]">
+                            <span>{beat.who} → {beat.target}</span>
+                            <span>
+                              {joinAudit
+                                ? `${joinAudit.blendFrames}f · ${joinAudit.preBlendMaxDeg}°→${joinAudit.postBlendMaxDeg}°`
+                                : beat.camera}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                </div>
+              </section>
+
+              {actionFallReports.size > 0 && (
+                <section className="space-y-1.5 border-t border-white/8 pt-3 text-[10px] font-mono-tabular">
+                  <div className="uppercase tracking-widest text-[#686f7c]">Rapier Fall Handoff</div>
+                  {Array.from(actionFallReports.values()).map((rep) => (
+                    <div key={rep.beatId} className="rounded border border-[#5ea3d9]/35 bg-[#121a22] p-2 text-[#cfd4dc]">
+                      <div>{rep.fighterId}: {rep.note}</div>
+                      <div className="text-[#6ec382]">
+                        {rep.gravityMps2} m/s² · guard {rep.overrideGuardPassed ? 'PASS' : 'FAIL'}
+                      </div>
+                    </div>
+                  ))}
+                </section>
               )}
-            </div>
-          </section>
+
+              {actionAudit && (
+                <section className="space-y-1.5 border-t border-white/8 pt-3">
+                  <div className="text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
+                    Builder Gaps ({actionAudit.gaps.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {actionAudit.gaps.map((g) => (
+                      <div
+                        key={g.id}
+                        className={`rounded border p-2 text-[10px] space-y-0.5 ${
+                          g.severity === 'failed-beat'
+                            ? 'border-[#d46262]/55 bg-[#2a1416] text-[#ffb8b8]'
+                            : 'border-[#e09f3e]/30 bg-[#18140e] text-[#cfd4dc]'
+                        }`}
+                      >
+                        <div className="font-semibold">{g.title}</div>
+                        <div className="text-[#9ea5b1] leading-snug">{g.detail}</div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="text-[11px] text-[#cfd4dc] leading-snug border-b border-white/8 pb-3">
+                {BRAIN_PURPOSE_LINE}
+              </div>
+
+              {/* Frame-locked source skeleton preview */}
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-widest text-[#686f7c]">
+                  <span>Source Track</span>
+                  <span className="font-mono-tabular text-[#8d94a0]">
+                    {activeEntry ? `${activeEntry.detectionPct.toFixed(1)}% det` : '—'}
+                  </span>
+                </div>
+                <div className="aspect-video w-full rounded border border-white/10 bg-[#090a0c] overflow-hidden relative">
+                  <canvas
+                    ref={evidenceSkeletonRef}
+                    width={320}
+                    height={180}
+                    className="w-full h-full object-contain"
+                  />
+                  {!currentFrameData?.compact && (
+                    <div className="absolute inset-0 flex items-center justify-center text-[10px] text-[#686f7c]">
+                      No preview landmarks saved
+                    </div>
+                  )}
+                </div>
+              </section>
 
           {/* Audit & Converter Evidence */}
           {activeEntry && (
@@ -860,6 +1186,8 @@ export function BehaviorViewer({
               })}
             </div>
           </section>
+            </>
+          )}
         </aside>
       </div>
 

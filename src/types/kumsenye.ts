@@ -345,4 +345,4 @@ export interface CheckResult {
   evidence: string;
 }
 
-export type WorkspaceTab = 'home' | 'viewer' | 'timeline' | 'mocap' | 'brain' | 'brain-panel' | 'oral' | 'heads' | 'rigs' | 'proof';
+export type WorkspaceTab = 'home' | 'viewer' | 'action' | 'timeline' | 'mocap' | 'brain' | 'brain-panel' | 'oral' | 'heads' | 'rigs' | 'proof';
