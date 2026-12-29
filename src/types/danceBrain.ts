@@ -14,8 +14,6 @@ export type BehaviorCategoryId =
   | 'action'
   | 'weapons'
   | 'gestures'
-  | 'exercise'
-  | 'everyday'
   | 'sport';
 
 export interface BendSelfCheckJoint {
@@ -26,79 +24,10 @@ export interface BendSelfCheckJoint {
   flipped: boolean;
 }
 
-export interface FlipAuditBoneSummary {
-  bone: BodyBoneName;
-  flipsFound: number;
-  flipsRepaired: number;
-  maxStepDeg: number;
-  eulerWindingArtifacts: number;
-}
-
-export interface FlipAuditEvent {
-  bone: BodyBoneName;
-  frame: number;
-  dPrevDeg: number;
-  dNextDeg: number;
-  dNeighborDeg: number;
-  repaired: boolean;
-}
-
-export interface FlipAuditReport {
-  checkedFrames: number;
-  thresholdDeg: number;
-  totalFlipsFound: number;
-  totalFlipsRepaired: number;
-  eulerWindingArtifacts: number;
-  byBone: FlipAuditBoneSummary[];
-  events: FlipAuditEvent[];
-  summary: string;
-}
-
-export type AnatomyViolationType = 'range' | 'hinge-axis' | 'twist' | 'velocity';
-
-export interface AnatomyViolation {
-  bone: BodyBoneName;
-  frame: number;
-  type: AnatomyViolationType;
-  measuredDeg: number;
-  limitDeg: number;
-  detail: string;
-}
-
-export interface AnatomyBoneSummary {
-  bone: BodyBoneName;
-  jointKind: 'hinge' | 'ball' | 'spine' | 'root';
-  total: number;
-  range: number;
-  hingeAxis: number;
-  twist: number;
-  velocity: number;
-  maxMeasuredDeg: number;
-  maxVelocityDegPerSec: number;
-  flaggedFrames: number[];
-}
-
-export interface AnatomyGateReport {
-  status: 'CLEAN' | 'ANATOMY FAIL';
-  fps: number;
-  checkedFrames: number;
-  flaggedFrameCount: number;
-  flaggedFrames: number[];
-  totalViolations: number;
-  byType: Record<AnatomyViolationType, number>;
-  byBone: AnatomyBoneSummary[];
-  violations: AnatomyViolation[];
-  summary: string;
-  readOnly: true;
-  evaluatedAt: number;
-}
-
 export interface BendSelfCheckReport {
   checkedFrames: number;
   flippedBones: BodyBoneName[];
   joints: BendSelfCheckJoint[];
-  flipAudit?: FlipAuditReport;
-  anatomyGate?: AnatomyGateReport;
   passed: boolean;
   summary: string;
 }
@@ -187,7 +116,7 @@ export interface TrackGrade {
 export interface KumsenyeMocapRigFile {
   app: 'kumsenye-mocap';
   version: 1;
-  fps: number;
+  fps: 24;
   name: string;
   source: {
     identifier: string;
@@ -551,10 +480,6 @@ export interface PreservationReport {
   physicsFramesStepped?: number;
   physicsOverrideStatus?: 'PASS' | 'FAIL';
   physicsOverrideReason?: string | null;
-  unmeasured?: boolean;
-  unmeasuredReason?: string | null;
-  energySource?: 'rotation-space' | 'unmeasured';
-  flipAudit?: FlipAuditReport;
   summaryLine: string;
   faceImitationLine?: string;
   measuredAt: number;
@@ -620,7 +545,6 @@ export interface SavedDanceEntry {
   pelvisTravelMeters?: number;
   pelvisPathBroken?: boolean;
   bendCheck?: BendSelfCheckReport;
-  anatomyGate?: AnatomyGateReport;
   elbowCheck?: ElbowValidationReport;
   audit?: AuditReport;
   facing?: FacingSolverReport;

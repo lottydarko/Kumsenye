@@ -6,8 +6,6 @@ import type {
   SourceTrackFrame,
 } from '../types/danceBrain';
 import type { PoseLandmarkLike, RigRestSnapshot } from './poseTracker';
-import { evaluateAnatomyGate } from './anatomyGate';
-import { auditAndRepairSingleFrameFlips } from './rotationSpace';
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
@@ -268,8 +266,7 @@ export interface BendRuleConversionResult {
 export function convertFramesWithBendRule(
   sourceFrames: SourceTrackFrame[],
   rest: RigRestSnapshot,
-  framing: BodyFraming,
-  fps = 24
+  framing: BodyFraming
 ): BendRuleConversionResult {
   const isFullBody = framing === 'full';
   const hingeDefs = buildBindHingeDefs(rest);
@@ -559,31 +556,17 @@ export function convertFramesWithBendRule(
     });
   }
 
-  // Amendment 33 — Rotation-space single-frame flip audit & repair (counted, never silent).
-  const flipChecked = auditAndRepairSingleFrameFlips(bestFrames, {
-    thresholdDeg: 35,
-    neighborRatio: 0.65,
-    repair: true,
-  });
-  const flipAudit = flipChecked.report;
-
-  // Amendment 34 — Read-only, rotation-space Anatomy Gate (flags & routes, NEVER clamps).
-  const anatomyGate = evaluateAnatomyGate(flipChecked.frames, { fps });
-
-  const baseSummary =
+  const summary =
     flippedBones.length > 0
       ? `Axis self-check flipped ${flippedBones.join(', ')} to cut hinge error.`
       : `Axis self-check passed (${activeDefs.length} hinges within 2× neighbor error).`;
-  const summary = `${baseSummary} · ${flipAudit.totalFlipsFound} flip${flipAudit.totalFlipsFound === 1 ? '' : 's'} found / ${flipAudit.totalFlipsRepaired} repaired · ${anatomyGate.summary}.`;
 
   return {
-    frames: flipChecked.frames,
+    frames: bestFrames,
     bendCheck: {
       checkedFrames: sourceFrames.length,
       flippedBones,
       joints: checkJoints,
-      flipAudit,
-      anatomyGate,
       passed: true,
       summary,
     },

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Layers } from 'lucide-react';
-import { ActionSequenceBuilder } from './components/ActionSequenceBuilder';
 import { BehaviorViewer } from './components/BehaviorViewer';
 import { BlueprintsDrawer } from './components/BlueprintsDrawer';
 import { BrainPanel } from './components/BrainPanel';
@@ -90,7 +89,6 @@ export default function App() {
   const [sharedVsplats, setSharedVsplats] = useState<Record<string, BinaryAsset>>({});
   const [sharedIdle, setSharedIdle] = useState<BinaryAsset | null>(null);
   const [brainJump, setBrainJump] = useState<{ entryId: string; frameIndex: number; nonce: number } | null>(null);
-  const [viewerActionSeqId, setViewerActionSeqId] = useState<string | null>(null);
   const [blueprintsOpen, setBlueprintsOpen] = useState(false);
 
   const lastTriggeredFrameRef = useRef<number>(-1);
@@ -722,12 +720,8 @@ export default function App() {
           const shelves = Object.entries(res.shelfBreakdown)
             .map(([k, v]) => `${k} ${v.toFixed(0)}s`)
             .join(' · ');
-          const failNote =
-            res.failed.length > 0
-              ? ` · ${res.failed.length} failed (${res.failed.map((f) => `${f.id}: ${f.reason}`).join('; ')})`
-              : '';
           notify(
-            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}${failNote}.`
+            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}.`
           );
           return;
         }
@@ -758,7 +752,6 @@ export default function App() {
   const selectedDialogue = selectedClip?.kind === 'dialogue' ? selectedClip : null;
 
   const navItems: { key: WorkspaceTab; label: string }[] = [
-    { key: 'action', label: 'Action Builder' },
     { key: 'mocap', label: 'Mocap' },
     { key: 'brain', label: 'Behavior Brain' },
     { key: 'viewer', label: 'Viewer' },
@@ -861,7 +854,7 @@ export default function App() {
       {/* Main Open Workspace */}
       <main
         className={
-          tab === 'action' || tab === 'mocap' || tab === 'oral' || tab === 'brain' || tab === 'brain-panel' || tab === 'viewer'
+          tab === 'mocap' || tab === 'oral' || tab === 'brain' || tab === 'brain-panel' || tab === 'viewer'
             ? 'w-full flex-1'
             : 'mx-auto w-full max-w-[1380px] flex-1 px-6 py-6'
         }
@@ -942,20 +935,6 @@ export default function App() {
           />
         )}
 
-        {tab === 'action' && (
-          <ActionSequenceBuilder
-            cast={SEED_CAST}
-            sharedVsplats={sharedVsplats}
-            sharedIdle={sharedIdle}
-            onIngestStageFiles={handleIngestStageFiles}
-            onOpenInViewer={(seqId) => {
-              setViewerActionSeqId(seqId);
-              setTab('viewer');
-            }}
-            onNotify={notify}
-          />
-        )}
-
         {tab === 'viewer' && (
           <BehaviorViewer
             cast={SEED_CAST}
@@ -963,7 +942,6 @@ export default function App() {
             sharedIdle={sharedIdle}
             onIngestStageFiles={handleIngestStageFiles}
             onOpenRoom={setTab}
-            initialActionSequenceId={viewerActionSeqId}
           />
         )}
 

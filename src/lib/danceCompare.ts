@@ -10,7 +10,6 @@ import type {
   TrackGrade,
 } from '../types/danceBrain';
 import type { PoseLandmarkLike, RigRestSnapshot } from './poseTracker';
-import { scaleRotationDeg } from './rotationSpace';
 
 export const MIN_TRACK_DETECTION_PCT = 80;
 export const MIN_RENDER_TRACKABLE_PCT = 50;
@@ -192,7 +191,11 @@ export function applyGainsToMocapRig(
     for (const [k, euler] of Object.entries(fr.body) as [BodyBoneName, [number, number, number]][]) {
       if (!euler) continue;
       const g = clampedGains[k] ?? 1.0;
-      body[k] = scaleRotationDeg(euler, g, 165);
+      body[k] = [
+        round1(clamp(euler[0] * g, -165, 165)),
+        round1(clamp(euler[1] * g, -165, 165)),
+        round1(clamp(euler[2] * g, -165, 165)),
+      ];
     }
     return {
       t: fr.t,
