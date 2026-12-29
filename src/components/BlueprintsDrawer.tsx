@@ -138,15 +138,15 @@ export function BlueprintsDrawer({ open, onClose }: BlueprintsDrawerProps) {
             <div className="space-y-4">
               <div className="rounded-lg border border-white/8 bg-[#111214] p-4 space-y-3">
                 <div className="font-mono-tabular text-[10px] uppercase tracking-wider text-[#e09f3e]">
-                  SHEET 01 — END-TO-END CAPTURE TO PERFORMANCE PIPELINE
+                  SHEET 01 — FIVE-ROOM STUDIO PRODUCTION PIPELINE
                 </div>
                 <svg viewBox="0 0 460 175" className="w-full h-40 rounded bg-[#0c0d0f] border border-white/6">
                   {[
-                    { x: 12, label: '1. Capture', sub: 'Stream + 33 lm + Hands' },
-                    { x: 102, label: '2. Convert', sub: 'Bend Rule / DarkoNet' },
-                    { x: 192, label: '3. Solve', sub: 'Proj + Coupled Facing' },
-                    { x: 282, label: '4. Audit', sub: '7 Gates + Auto-Check' },
-                    { x: 372, label: '5. Perform', sub: 'Breath + String + 24fps' },
+                    { x: 12, label: '1. Gallery', sub: 'GLB / GLTF / FBX' },
+                    { x: 102, label: '2. Rigging', sub: '24-Bone + Morphs' },
+                    { x: 192, label: '3. Mocap', sub: 'MediaPipe 12fps' },
+                    { x: 282, label: '4. Stage', sub: 'Sets + Rapier Props' },
+                    { x: 372, label: '5. Timeline', sub: 'Shots + VO + Export' },
                   ].map((box, idx) => (
                     <g key={box.label}>
                       <rect
@@ -172,16 +172,17 @@ export function BlueprintsDrawer({ open, onClose }: BlueprintsDrawerProps) {
                   ))}
                   <rect x={12} y={114} width={436} height={44} rx={4} fill="#14161a" stroke="#ffffff1a" />
                   <text x={24} y={132} fill="#6ec382" fontSize="8.5" fontWeight="600">
-                    HARD WALLS &amp; TRUTH INVARIANTS
+                    STUDIO INVARIANTS
                   </text>
                   <text x={24} y={147} fill="#a1a7b3" fontSize="7.6">
-                    Open License Filter -&gt; &gt;=80% Detection -&gt; &lt;=12f Gap / &lt;=10% Ref-Only -&gt; Render-Space Pocket Gate
+                    Real Mocap + Manual Acting Presets -&gt; 24-Bone Contract -&gt; Oral Containment -&gt; On-Twos 12fps Export
                   </text>
                 </svg>
                 <div className="space-y-1.5 text-[11px] text-[#9ea5b1]">
-                  <div>· Stream &amp; Scan (Am 14): Direct server range stream <span className="font-mono-tabular">/api/ia/:id/:file</span>, 12f chunks @ 24 fps.</div>
-                  <div>· DarkoNet Slot (Am §5 / Am 18): ONNX Runtime Web shadow scoring; strictly must beat Bend Rule on SW error before promotion.</div>
-                  <div>· Auto-Quarantine (Am 18): No manual override; failed clips are excluded from strung reels automatically.</div>
+                  <div>· Project Upload Storage: Uploaded GLB/GLTF/FBX/ZIP files persist permanently in IndexedDB and <span className="font-mono-tabular">/api/uploads</span>.</div>
+                  <div>· Lazy Gallery Loading: Lightweight thumbnails only; 3D binaries load strictly on tap. Export/Import Project ZIP backs up everything.</div>
+                  <div>· Face Control &amp; Rigging: Drive uploaded faces via morph targets, bone fallbacks, audio/text lip-sync, acting presets, and live MediaPipe webcam tracking.</div>
+                  <div>· Stage &amp; Timeline: <span className="font-mono-tabular">THE COLD</span>, <span className="font-mono-tabular">THE ROOM</span>, <span className="font-mono-tabular">THE SIGNAL</span> lighting, Rapier physics props, and 12 fps animatic export.</div>
                 </div>
               </div>
             </div>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Film,
   Pause,
   Play,
   Plus,
@@ -20,6 +21,7 @@ import type {
   DialogueClip,
   HeadLandmarks,
   RigLibraryEntry,
+  StageCameraShot,
   TimelineClip,
   TimelineScene,
   TimelineTrack,
@@ -54,6 +56,9 @@ interface TimelineRoomProps {
   onJumpToHead: (castId: string) => void;
   landmarkOverrides: Record<string, HeadLandmarks>;
   onUpdateLandmarks: (castId: string, next: HeadLandmarks) => void;
+  shots?: StageCameraShot[];
+  onSelectShot?: (shotId: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 interface DragState {
@@ -90,9 +95,13 @@ export function TimelineRoom({
   onJumpToHead,
   landmarkOverrides,
   onUpdateLandmarks,
+  shots = [],
+  onSelectShot,
+  onNotify,
 }: TimelineRoomProps) {
   const [pxPerFrame, setPxPerFrame] = useState(2.8);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [exportingAnimatic, setExportingAnimatic] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -275,6 +284,131 @@ export function TimelineRoom({
           >
             <Plus className="h-3.5 w-3.5" />
             Music Bit
+          </button>
+          <button
+            type="button"
+            disabled={exportingAnimatic}
+            onClick={() => {
+              if (exportingAnimatic) return;
+              const downloadJsonFallback = () => {
+                const payload = {
+                  app: 'kumsenye-animatic',
+                  scene: scene.title,
+                  fps: 24,
+                  durationFrames: scene.durationFrames,
+                  shots,
+                  dialogue: scene.clips.filter((c) => c.kind === 'dialogue'),
+                };
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${scene.id}-animatic.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                onNotify?.('Exported animatic shot-sheet JSON.');
+              };
+
+              if (typeof MediaRecorder === 'undefined') {
+                downloadJsonFallback();
+                return;
+              }
+              setExportingAnimatic(true);
+              const canvas = document.createElement('canvas');
+              canvas.width = 640;
+              canvas.height = 360;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                setExportingAnimatic(false);
+                downloadJsonFallback();
+                return;
+              }
+              const stream = canvas.captureStream(12);
+              const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+                ? 'video/webm;codecs=vp9'
+                : 'video/webm';
+              const recorder = new MediaRecorder(stream, { mimeType });
+              const chunks: BlobPart[] = [];
+              recorder.ondataavailable = (ev) => {
+                if (ev.data.size > 0) chunks.push(ev.data);
+              };
+              recorder.onstop = () => {
+                setExportingAnimatic(false);
+                const blob = new Blob(chunks, { type: 'video/webm' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${scene.id}-animatic.webm`;
+                a.click();
+                URL.revokeObjectURL(url);
+                onNotify?.(`Exported ${scene.id}-animatic.webm (12 fps on-twos).`);
+              };
+              recorder.start();
+              // Render stepped animatic preview frames fast (~30ms per beat)
+              const totalFrames = Math.min(scene.durationFrames, 480);
+              const step = 12;
+              let frame = 0;
+              const drawNext = () => {
+                const shot = shots.find(
+                  (s) => frame >= s.startFrame && frame < s.startFrame + s.durationFrames
+                );
+                const dlg = scene.clips.find(
+                  (c): c is DialogueClip =>
+                    c.kind === 'dialogue' &&
+                    frame >= c.startFrame &&
+                    frame < c.startFrame + c.durationFrames
+                );
+                ctx.fillStyle =
+                  shot?.lighting === 'THE COLD'
+                    ? '#11171d'
+                    : shot?.lighting === 'THE SIGNAL'
+                      ? '#101814'
+                      : '#17120e';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.strokeStyle = 'rgba(224,159,62,0.35)';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+
+                ctx.fillStyle = '#e09f3e';
+                ctx.font = '600 18px sans-serif';
+                ctx.fillText(
+                  shot ? `${shot.name} · ${shot.framing}` : scene.title,
+                  42,
+                  66
+                );
+                ctx.fillStyle = '#a39a8e';
+                ctx.font = '13px monospace';
+                ctx.fillText(
+                  `${shot ? `${shot.setId} · ${shot.lighting}` : 'THE ROOM'} · ${formatTimecode(frame)}`,
+                  42,
+                  92
+                );
+
+                ctx.fillStyle = '#f2ece2';
+                ctx.font = '500 20px sans-serif';
+                const speakerName = dlg ? castMap.get(dlg.castId)?.name ?? dlg.castId : 'Silent Beat';
+                ctx.fillText(speakerName, 42, 232);
+                ctx.fillStyle = '#d4cdc2';
+                ctx.font = '15px sans-serif';
+                const line = dlg ? dlg.transcript : '(Stage blocking / hold)';
+                ctx.fillText(line.slice(0, 62), 42, 266);
+                if (line.length > 62) {
+                  ctx.fillText(line.slice(62, 124), 42, 290);
+                }
+
+                frame += step;
+                if (frame < totalFrames) {
+                  window.setTimeout(drawNext, 35);
+                } else {
+                  recorder.stop();
+                }
+              };
+              drawNext();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#e09f3e] px-3 py-1.5 text-xs font-semibold text-[#14100d] hover:bg-[#e9ad53] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <Film className="h-3.5 w-3.5" />
+            {exportingAnimatic ? 'Rendering...' : 'Export Animatic'}
           </button>
         </div>
       </div>
@@ -481,6 +615,12 @@ export function TimelineRoom({
                 </div>
               );
             })}
+            <div className="h-[44px] flex items-center justify-between px-3 border-t border-white/8 bg-[#141210]">
+              <span className="text-xs font-medium text-[#c9c0b3]">Shots</span>
+              <span className="font-mono-tabular text-[10px] text-[#7a736a]">
+                {shots.length}
+              </span>
+            </div>
           </div>
 
           {/* Right Scrollable Time Grid */}
@@ -629,6 +769,40 @@ export function TimelineRoom({
                   </div>
                 );
               })}
+
+              {/* Synced Camera Shot Track */}
+              <div className="relative h-[44px] border-t border-white/8 bg-[#141210]">
+                {shots.map((shot) => {
+                  const widthPx = Math.max(40, shot.durationFrames * pxPerFrame);
+                  const isActive =
+                    playheadFrame >= shot.startFrame &&
+                    playheadFrame < shot.startFrame + shot.durationFrames;
+                  return (
+                    <button
+                      key={shot.id}
+                      type="button"
+                      onClick={() => {
+                        onSetPlayhead(shot.startFrame);
+                        onSelectShot?.(shot.id);
+                      }}
+                      className={`absolute top-1.5 bottom-1.5 rounded-[4px] border px-2 text-left overflow-hidden cursor-pointer transition-colors ${
+                        isActive
+                          ? 'border-[#7fa7c4] bg-[#7fa7c4]/22 text-[#f0f4f7]'
+                          : 'border-white/15 bg-[#221f1c] text-[#b8afa2] hover:bg-[#2b2722]'
+                      }`}
+                      style={{ left: shot.startFrame * pxPerFrame, width: widthPx }}
+                      title={`${shot.name} · ${shot.setId} · ${shot.lighting}`}
+                    >
+                      <div className="truncate text-[10px] font-medium leading-tight">
+                        {shot.name}
+                      </div>
+                      <div className="truncate font-mono-tabular text-[9px] text-[#8d857a] leading-tight">
+                        {shot.lighting}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
 
               {/* Playhead vertical needle */}
               <div

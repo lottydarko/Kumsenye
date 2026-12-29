@@ -1,30 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Layers } from 'lucide-react';
-import { BehaviorViewer } from './components/BehaviorViewer';
+import { AssetGalleryRoom } from './components/AssetGalleryRoom';
 import { BlueprintsDrawer } from './components/BlueprintsDrawer';
-import { BrainPanel } from './components/BrainPanel';
-import { CenterStageHome } from './components/CenterStageHome';
-import { DanceBrain } from './components/DanceBrain';
+import { FaceControlRoom } from './components/FaceControlRoom';
 import { HeadsLibrary } from './components/HeadsLibrary';
 import { MocapStudio } from './components/MocapStudio';
 import { OralStudio } from './components/OralStudio';
+import { RiggingRoom } from './components/RiggingRoom';
+import { StageRoom } from './components/StageRoom';
 import { TimelineRoom } from './components/TimelineRoom';
 import { SEED_CAST, SEED_RIGS, SEED_SCENE } from './data/seedProject';
 import { playUploadedAudioUrl, triggerCueAtPlayhead } from './lib/audioEngine';
-import { buildKumsenyeProjectJson } from './lib/checker';
 import { validatePerformanceOrFaceRig } from './lib/driver';
 import {
-  importMovesSeedFile,
-  restoreBrainFile,
-  validateBrainFile,
-} from './lib/brainFile';
+  deleteUploadedModel,
+  exportProjectZip,
+  importProjectZip,
+  ingestUploadedFiles,
+  listUploadedModels,
+  updateUploadedModelMeta,
+} from './lib/projectModelStore';
 import {
   loadAllStageAssets,
   saveStageIdle,
   saveStageVSplat,
   type BinaryAsset,
 } from './lib/stageAssetStore';
-import type { BehaviorLibraryExportFile, KumsenyeMocapRigFile } from './types/danceBrain';
 import type {
   DialogueClip,
   HeadLandmarks,
@@ -32,76 +33,201 @@ import type {
   MusicClip,
   RigLibraryEntry,
   SfxClip,
+  StageCameraShot,
+  StudioLightingPreset,
+  StudioSetId,
   TimelineClip,
   TimelineScene,
   TrackKind,
+  UploadedModelRecord,
   WorkspaceTab,
 } from './types/kumsenye';
 
-const STORAGE_KEY = 'kumsenye-studio-v2';
+const STORAGE_KEY = 'kumsenye-studio-v4';
+
+const DEFAULT_SHOTS: StageCameraShot[] = [
+  {
+    id: 'shot-01',
+    name: 'SH01 · Terrarium Establishing',
+    framing: 'Wide',
+    startFrame: 0,
+    durationFrames: 96,
+    position: [8.8, 3.8, 9.6],
+    target: [0, 1.4, -0.4],
+    fov: 40,
+    lighting: 'THE ROOM',
+    setId: 'terrarium-dome',
+  },
+  {
+    id: 'shot-02',
+    name: 'SH02 · Dome Corridor Approach',
+    framing: 'Medium Wide',
+    startFrame: 96,
+    durationFrames: 96,
+    position: [4.2, 2.1, 4.9],
+    target: [0.6, 1.5, -1.8],
+    fov: 38,
+    lighting: 'THE ROOM',
+    setId: 'terrarium-dome',
+  },
+  {
+    id: 'shot-03',
+    name: "SH03 · Koala's Service Counter",
+    framing: 'Medium Two-Shot',
+    startFrame: 192,
+    durationFrames: 96,
+    position: [3.2, 1.85, 5.2],
+    target: [-0.4, 1.35, -1.2],
+    fov: 42,
+    lighting: 'THE SIGNAL',
+    setId: 'koalas',
+  },
+  {
+    id: 'shot-04',
+    name: 'SH04 · Transit Tunnel Drift',
+    framing: 'Low Wide',
+    startFrame: 288,
+    durationFrames: 96,
+    position: [1.6, 1.5, 7.6],
+    target: [0, 1.4, -6.0],
+    fov: 46,
+    lighting: 'THE COLD',
+    setId: 'tunnel',
+  },
+  {
+    id: 'shot-05',
+    name: 'SH05 · City Street Exterior',
+    framing: 'Wide',
+    startFrame: 384,
+    durationFrames: 96,
+    position: [9.2, 3.4, 8.8],
+    target: [0, 1.4, -1.5],
+    fov: 42,
+    lighting: 'THE COLD',
+    setId: 'city-kit',
+  },
+];
 
 interface PersistedState {
   scene: TimelineScene;
   rigs: RigLibraryEntry[];
   landmarkOverrides?: Record<string, HeadLandmarks>;
+  shots?: StageCameraShot[];
+  activeSet?: StudioSetId;
+  activeLighting?: StudioLightingPreset;
 }
 
 function loadInitialState(): PersistedState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { scene: SEED_SCENE, rigs: SEED_RIGS, landmarkOverrides: {} };
-    const parsed = JSON.parse(raw) as PersistedState;
-    if (
-      parsed &&
-      parsed.scene &&
-      Array.isArray(parsed.scene.clips) &&
-      Array.isArray(parsed.scene.tracks) &&
-      Array.isArray(parsed.rigs)
-    ) {
-      return {
-        ...parsed,
-        landmarkOverrides: parsed.landmarkOverrides ?? {},
-      };
+    const raw =
+      localStorage.getItem(STORAGE_KEY) ??
+      localStorage.getItem('kumsenye-studio-v3') ??
+      localStorage.getItem('kumsenye-studio-v2');
+    if (raw) {
+      const parsed = JSON.parse(raw) as PersistedState;
+      if (
+        parsed &&
+        parsed.scene &&
+        Array.isArray(parsed.scene.clips) &&
+        Array.isArray(parsed.scene.tracks) &&
+        Array.isArray(parsed.rigs)
+      ) {
+        return {
+          scene: parsed.scene,
+          rigs: parsed.rigs,
+          landmarkOverrides: parsed.landmarkOverrides ?? {},
+          shots: Array.isArray(parsed.shots) && parsed.shots.length > 0 ? parsed.shots : DEFAULT_SHOTS,
+          activeSet: parsed.activeSet ?? 'terrarium-dome',
+          activeLighting: parsed.activeLighting ?? 'THE ROOM',
+        };
+      }
     }
   } catch {
-    // Fallback to verified seed scene
+    // Fallback to clean starter scene
   }
-  return { scene: SEED_SCENE, rigs: SEED_RIGS, landmarkOverrides: {} };
+  return {
+    scene: SEED_SCENE,
+    rigs: SEED_RIGS,
+    landmarkOverrides: {},
+    shots: DEFAULT_SHOTS,
+    activeSet: 'terrarium-dome',
+    activeLighting: 'THE ROOM',
+  };
 }
 
 export default function App() {
   const initial = loadInitialState();
-  const [tab, setTab] = useState<WorkspaceTab>('home');
+  // Default landing room is Gallery (3D preview default, empty until user uploads)
+  const [tab, setTab] = useState<WorkspaceTab>('gallery');
   const [scene, setScene] = useState<TimelineScene>(initial.scene);
   const [rigs, setRigs] = useState<RigLibraryEntry[]>(initial.rigs);
   const [landmarkOverrides, setLandmarkOverrides] = useState<Record<string, HeadLandmarks>>(
     initial.landmarkOverrides ?? {}
   );
+  const [shots, setShots] = useState<StageCameraShot[]>(initial.shots ?? DEFAULT_SHOTS);
+  const [activeShotId, setActiveShotId] = useState<string | null>(
+    (initial.shots ?? DEFAULT_SHOTS)[0]?.id ?? null
+  );
+  const [activeSet, setActiveSet] = useState<StudioSetId>(initial.activeSet ?? 'terrarium-dome');
+  const [activeLighting, setActiveLighting] = useState<StudioLightingPreset>(
+    initial.activeLighting ?? 'THE ROOM'
+  );
+
+  // Permanently persisted user uploads (metadata + thumbnails loaded lazily; GLB loaded only on tap)
+  const [uploads, setUploads] = useState<UploadedModelRecord[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [activeUploadId, setActiveUploadId] = useState<string | null>(null);
+  const [riggingUploadId, setRiggingUploadId] = useState<string | null>(null);
+  const [faceUploadId, setFaceUploadId] = useState<string | null>(null);
+  const [stageCastUploadId, setStageCastUploadId] = useState<string | null>(null);
+
   const [selectedClipId, setSelectedClipId] = useState<string | null>(
     initial.scene.clips[0]?.id ?? null
   );
-  const [focusedHeadId, setFocusedHeadId] = useState<string | null>('lotty');
-  const [playheadFrame, setPlayheadFrame] = useState(112); // mid-Lotty line on boot
+  const [focusedHeadId, setFocusedHeadId] = useState<string | null>(null);
+  const [playheadFrame, setPlayheadFrame] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [audioMuted, setAudioMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [sharedVsplats, setSharedVsplats] = useState<Record<string, BinaryAsset>>({});
   const [sharedIdle, setSharedIdle] = useState<BinaryAsset | null>(null);
-  const [brainJump, setBrainJump] = useState<{ entryId: string; frameIndex: number; nonce: number } | null>(null);
   const [blueprintsOpen, setBlueprintsOpen] = useState(false);
 
   const lastTriggeredFrameRef = useRef<number>(-1);
   const toastTimerRef = useRef<number | null>(null);
-  const installerBridgeProbedRef = useRef(false);
 
   const notify = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3400);
   }, []);
 
-  // Persist scene & rig library locally (strip ephemeral blob URLs)
+  // Load ONLY lightweight upload metadata + thumbnails on boot (never downloads GLBs!)
+  useEffect(() => {
+    let alive = true;
+    listUploadedModels().then((list) => {
+      if (alive) setUploads(list);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Load any previously uploaded stage binaries from IndexedDB (NO auto-probe for stock files)
+  useEffect(() => {
+    let alive = true;
+    loadAllStageAssets().then(({ vsplats, idle }) => {
+      if (!alive) return;
+      if (Object.keys(vsplats).length > 0) setSharedVsplats(vsplats);
+      if (idle) setSharedIdle(idle);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Persist scene, rigs, landmarks, shots, set, lighting locally
   useEffect(() => {
     try {
       const sanitizedScene: TimelineScene = {
@@ -110,97 +236,130 @@ export default function App() {
       };
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ scene: sanitizedScene, rigs, landmarkOverrides })
+        JSON.stringify({
+          scene: sanitizedScene,
+          rigs,
+          landmarkOverrides,
+          shots,
+          activeSet,
+          activeLighting,
+        })
       );
     } catch {
-      // Ignore quota issues silently
+      // ignore quota errors
     }
-  }, [scene, rigs, landmarkOverrides]);
+  }, [scene, rigs, landmarkOverrides, shots, activeSet, activeLighting]);
 
-  // Load persisted Pinoc .vsplat binaries & standing-idle.glb shared across Mocap + Dance Brain,
-  // then probe local Installer Bridge (http://127.0.0.1:8077/assets/<file>) once for any missing files.
-  useEffect(() => {
-    let alive = true;
-    loadAllStageAssets().then(async ({ vsplats, idle }) => {
-      if (!alive) return;
-      if (Object.keys(vsplats).length > 0) setSharedVsplats(vsplats);
-      if (idle) setSharedIdle(idle);
-
-      const vsplatCast = SEED_CAST.filter((c) => c.kind === 'vsplat');
-      const missingCast = vsplatCast.filter((c) => !vsplats[c.id]);
-      const missingIdle = !idle;
-
-      if ((missingCast.length === 0 && !missingIdle) || installerBridgeProbedRef.current) {
-        return;
-      }
-      installerBridgeProbedRef.current = true;
-
-      const BRIDGE_BASE = 'http://127.0.0.1:8077/assets/';
-      const arrivedVSplats: Record<string, BinaryAsset> = {};
-      let arrivedIdle: BinaryAsset | null = null;
-      const arrivedNames: string[] = [];
-      let debugLogged = false;
-
-      for (const member of missingCast) {
-        const fileName = `${member.id}.vsplat`;
-        try {
-          const res = await fetch(`${BRIDGE_BASE}${fileName}`);
-          if (!res.ok) continue;
-          const ct = res.headers.get('content-type') ?? '';
-          if (ct.includes('text/html')) continue;
-          const buffer = await res.arrayBuffer();
-          if (!buffer || buffer.byteLength === 0) continue;
-          const asset: BinaryAsset = { name: fileName, buffer };
-          arrivedVSplats[member.id] = asset;
-          arrivedNames.push(`${fileName} → ${member.id}`);
-          await saveStageVSplat(member.id, asset);
-        } catch (err) {
-          if (!debugLogged) {
-            debugLogged = true;
-            console.debug('[installer-bridge] probe skipped/offline:', err);
-          }
-          return;
+  const handleUploadFiles = useCallback(
+    async (files: File[]): Promise<UploadedModelRecord[]> => {
+      if (files.length === 0) return [];
+      setUploading(true);
+      try {
+        const { added, skipped } = await ingestUploadedFiles(files);
+        if (added.length > 0) {
+          setUploads((prev) => {
+            const byId = new Map(prev.map((p) => [p.id, p]));
+            for (const a of added) byId.set(a.id, a);
+            return Array.from(byId.values()).sort((x, y) =>
+              (y.uploadedAt || '').localeCompare(x.uploadedAt || '')
+            );
+          });
+          notify(
+            `Saved ${added.length} model${added.length === 1 ? '' : 's'} permanently${
+              skipped.length > 0 ? ` (${skipped.length} skipped)` : ''
+            }.`
+          );
+        } else if (skipped.length > 0) {
+          notify(`Skipped: ${skipped[0]}`);
         }
+        return added;
+      } catch (err) {
+        notify(`Upload failed: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      } finally {
+        setUploading(false);
       }
+    },
+    [notify]
+  );
 
-      if (missingIdle) {
-        const fileName = 'standing-idle.glb';
-        try {
-          const res = await fetch(`${BRIDGE_BASE}${fileName}`);
-          if (res.ok) {
-            const ct = res.headers.get('content-type') ?? '';
-            if (!ct.includes('text/html')) {
-              const buffer = await res.arrayBuffer();
-              if (buffer && buffer.byteLength > 0) {
-                arrivedIdle = { name: fileName, buffer };
-                arrivedNames.push(fileName);
-                await saveStageIdle(arrivedIdle);
-              }
-            }
-          }
-        } catch (err) {
-          if (!debugLogged) {
-            debugLogged = true;
-            console.debug('[installer-bridge] idle probe offline:', err);
+  const handleUpdateUploadMeta = useCallback(
+    async (id: string, patch: Partial<UploadedModelRecord>) => {
+      setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+      await updateUploadedModelMeta(id, patch);
+    },
+    []
+  );
+
+  const handleDeleteUpload = useCallback(
+    async (id: string) => {
+      await deleteUploadedModel(id);
+      setUploads((prev) => prev.filter((u) => u.id !== id));
+      if (activeUploadId === id) setActiveUploadId(null);
+      if (riggingUploadId === id) setRiggingUploadId(null);
+      if (faceUploadId === id) setFaceUploadId(null);
+      if (stageCastUploadId === id) setStageCastUploadId(null);
+      notify('Deleted model from project storage.');
+    },
+    [activeUploadId, faceUploadId, notify, riggingUploadId, stageCastUploadId]
+  );
+
+  const handleExportProjectZip = useCallback(async () => {
+    try {
+      notify('Packaging project ZIP...');
+      const sanitizedScene: TimelineScene = {
+        ...scene,
+        clips: scene.clips.map(({ audioObjectUrl: _drop, ...rest }) => rest as TimelineClip),
+      };
+      const { fileName, modelCount } = await exportProjectZip(uploads, {
+        scene: sanitizedScene,
+        rigs,
+        shots,
+        activeSet,
+        activeLighting,
+        landmarkOverrides,
+      });
+      notify(`Exported ${fileName} (${modelCount} model${modelCount === 1 ? '' : 's'}).`);
+    } catch (err) {
+      notify(`ZIP export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [activeLighting, activeSet, landmarkOverrides, notify, rigs, scene, shots, uploads]);
+
+  const handleImportProjectZip = useCallback(
+    async (file: File) => {
+      setUploading(true);
+      try {
+        const { modelsRestored, state } = await importProjectZip(file);
+        if (modelsRestored.length > 0) {
+          setUploads((prev) => {
+            const byId = new Map(prev.map((p) => [p.id, p]));
+            for (const m of modelsRestored) byId.set(m.id, m);
+            return Array.from(byId.values()).sort((x, y) =>
+              (y.uploadedAt || '').localeCompare(x.uploadedAt || '')
+            );
+          });
+        }
+        if (state) {
+          if (state.scene) setScene(state.scene);
+          if (Array.isArray(state.rigs)) setRigs(state.rigs);
+          if (Array.isArray(state.shots) && state.shots.length > 0) setShots(state.shots);
+          if (state.activeSet) setActiveSet(state.activeSet);
+          if (state.activeLighting) setActiveLighting(state.activeLighting);
+          if (state.landmarkOverrides) {
+            setLandmarkOverrides(state.landmarkOverrides as Record<string, HeadLandmarks>);
           }
         }
+        notify(
+          `Restored ${modelsRestored.length} model${modelsRestored.length === 1 ? '' : 's'} from ${file.name}.`
+        );
+      } catch (err) {
+        notify(`ZIP import failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setUploading(false);
       }
-
-      if (!alive) return;
-      if (Object.keys(arrivedVSplats).length > 0) {
-        setSharedVsplats((prev) => ({ ...prev, ...arrivedVSplats }));
-      }
-      if (arrivedIdle) {
-        setSharedIdle(arrivedIdle);
-      }
-      if (arrivedNames.length > 0) {
-        notify(`Saved stage assets: ${arrivedNames.join(', ')}`);
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [notify]);
+    },
+    [notify]
+  );
 
   const handleIngestStageFiles = useCallback(
     async (files: File[]) => {
@@ -218,7 +377,7 @@ export default function App() {
               const idDash = c.id.toLowerCase();
               const idUnder = idDash.replace(/-/g, '_');
               return lower.includes(idDash) || lower.includes(idUnder);
-            })?.id ?? (files.length === 1 ? 'sevan' : null);
+            })?.id ?? null;
           if (matched) {
             const asset = { name: file.name, buffer };
             nextVSplats[matched] = asset;
@@ -236,58 +395,10 @@ export default function App() {
       if (Object.keys(nextVSplats).length > 0) {
         setSharedVsplats((prev) => ({ ...prev, ...nextVSplats }));
       }
-      if (nextIdle) {
-        setSharedIdle(nextIdle);
-      }
-      if (names.length > 0) {
-        notify(`Saved stage assets: ${names.join(', ')}`);
-      }
+      if (nextIdle) setSharedIdle(nextIdle);
+      if (names.length > 0) notify(`Saved stage assets: ${names.join(', ')}`);
     },
     [notify]
-  );
-
-  const handleSendDanceToTimeline = useCallback(
-    (rig: KumsenyeMocapRigFile, score: number | null) => {
-      const id = `rig-dance-${Date.now().toString(36)}`;
-      const entry: RigLibraryEntry = {
-        id,
-        label: rig.name,
-        source: 'dance-brain',
-        note: `Dance Brain (${rig.source.framing}, ${rig.frames.length}f @ 24 fps${score !== null ? `, ${score.toFixed(3)} SW` : ''})`,
-        data: {
-          app: 'kumsenye-face',
-          version: 1,
-          fps: 24,
-          frames: rig.frames.map(() => ({ jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 })),
-        },
-      };
-      setRigs((prev) => [entry, ...prev]);
-      const targetTrack = scene.tracks.find((t) => t.kind === 'dialogue') ?? scene.tracks[0];
-      const clipId = `dance-${Date.now().toString(36)}`;
-      const clip: DialogueClip = {
-        id: clipId,
-        trackId: targetTrack.id,
-        kind: 'dialogue',
-        label: `Dance · ${rig.name}`,
-        transcript: `Dance Brain rig (${rig.bones.length} bones, ${rig.source.framing}${score !== null ? `, ${score.toFixed(3)} SW` : ''}).`,
-        castId: 'sevan',
-        rigId: id,
-        startFrame: Math.max(0, Math.min(scene.durationFrames - 24, playheadFrame)),
-        durationFrames: Math.min(scene.durationFrames, Math.max(24, rig.frames.length)),
-        trimInFrame: 0,
-        gainDb: 0,
-      };
-      setScene((prev) => ({
-        ...prev,
-        durationFrames: Math.max(prev.durationFrames, clip.startFrame + clip.durationFrames),
-        clips: [...prev.clips, clip],
-      }));
-      setSelectedClipId(clipId);
-      setPlayheadFrame(clip.startFrame);
-      setTab('timeline');
-      notify(`Loaded "${rig.name}" into Timeline Room.`);
-    },
-    [notify, playheadFrame, scene.durationFrames, scene.tracks]
   );
 
   const handleUpdateLandmarks = useCallback((castId: string, next: HeadLandmarks | null) => {
@@ -301,7 +412,38 @@ export default function App() {
     });
   }, []);
 
-  // Trigger cues cleanly when playhead crosses clip startFrame during playback
+  const handleSelectShot = useCallback(
+    (shotId: string) => {
+      setActiveShotId(shotId);
+      const found = shots.find((s) => s.id === shotId);
+      if (found) {
+        setActiveSet(found.setId);
+        setActiveLighting(found.lighting);
+        setPlayheadFrame(found.startFrame);
+      }
+    },
+    [shots]
+  );
+
+  const handleAddShot = useCallback(
+    (shot: StageCameraShot) => {
+      setShots((prev) => [...prev, shot]);
+      setActiveShotId(shot.id);
+      notify(`Saved shot "${shot.name}".`);
+    },
+    [notify]
+  );
+
+  const handleDeleteShot = useCallback(
+    (shotId: string) => {
+      setShots((prev) => prev.filter((s) => s.id !== shotId));
+      setActiveShotId((curr) => (curr === shotId ? null : curr));
+      notify('Deleted shot.');
+    },
+    [notify]
+  );
+
+  // Audio cue firing during Timeline playback
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
   const mutedRef = useRef(audioMuted);
@@ -345,9 +487,8 @@ export default function App() {
           let next = prev + step;
           const dur = sceneRef.current.durationFrames;
           if (next >= dur) {
-            if (loopEnabled) {
-              next = 0;
-            } else {
+            if (loopEnabled) next = 0;
+            else {
               setIsPlaying(false);
               return dur - 1;
             }
@@ -363,7 +504,7 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, loopEnabled, fireCuesAtFrame]);
 
-  // Global keyboard shortcuts (disabled while typing in inputs/textareas/selects)
+  // Global keyboard shortcuts (Timeline only)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -376,6 +517,7 @@ export default function App() {
       ) {
         return;
       }
+      if (tab !== 'timeline') return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -399,7 +541,7 @@ export default function App() {
       } else if (e.key === 'j' || e.key === 'J') {
         setIsPlaying(false);
         setPlayheadFrame((f) => Math.max(0, f - 12));
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedClipId && tab === 'timeline') {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedClipId) {
         e.preventDefault();
         setScene((prev) => ({
           ...prev,
@@ -431,10 +573,7 @@ export default function App() {
         (trackId ? scene.tracks.find((t) => t.id === trackId) : undefined) ??
         scene.tracks.find((t) => t.kind === kind) ??
         scene.tracks[0];
-      const safeStart = Math.max(
-        0,
-        Math.min(scene.durationFrames - 24, startFrame ?? playheadFrame)
-      );
+      const safeStart = Math.max(0, Math.min(scene.durationFrames - 24, startFrame ?? playheadFrame));
       const id = `${kind}-${Date.now().toString(36)}`;
 
       let clip: TimelineClip;
@@ -510,10 +649,7 @@ export default function App() {
 
   const handleDeleteClip = useCallback(
     (clipId: string) => {
-      setScene((prev) => ({
-        ...prev,
-        clips: prev.clips.filter((c) => c.id !== clipId),
-      }));
+      setScene((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== clipId) }));
       setSelectedClipId((curr) => (curr === clipId ? null : curr));
       notify('Removed event from timeline.');
     },
@@ -551,11 +687,7 @@ export default function App() {
           id,
           label: cleanLabel,
           source: 'imported-json',
-          note: validation.performanceRig
-            ? `Imported combined performance (${validation.faceRig.frames.length}f @ 24 fps).`
-            : validation.warnings.length > 0
-              ? `Imported (${validation.warnings[0]})`
-              : `Imported ${validation.faceRig.frames.length}f @ 24 fps.`,
+          note: `Imported ${validation.faceRig.frames.length}f @ ${validation.faceRig.fps} fps.`,
           data: validation.faceRig,
         };
         setRigs((prev) => [entry, ...prev]);
@@ -574,6 +706,10 @@ export default function App() {
 
   const handleImportJsonFile = useCallback(
     async (file: File) => {
+      if (/\.zip$/i.test(file.name)) {
+        await handleImportProjectZip(file);
+        return;
+      }
       try {
         const text = await file.text();
         const parsed = JSON.parse(text) as Record<string, unknown>;
@@ -583,52 +719,6 @@ export default function App() {
           parsed.app === 'kumsenye-mocap'
         ) {
           await importRigJson(file);
-          return;
-        }
-        if (parsed.app === 'kumsenye-behavior-library') {
-          const bundle = parsed as unknown as BehaviorLibraryExportFile;
-          const imported: RigLibraryEntry[] = [];
-          for (const d of bundle.dances ?? []) {
-            const rigFile = d.rig;
-            if (!rigFile || !Array.isArray(rigFile.frames)) continue;
-            imported.push({
-              id: `rig-lib-${d.id}`,
-              label: d.name,
-              source: 'dance-brain',
-              note: `Behavior Brain (${d.category ?? 'dance'}, ${d.framing}, ${rigFile.frames.length}f @ 24 fps${d.bestScore !== null ? `, ${d.bestScore.toFixed(3)} SW` : ''})`,
-              data: {
-                app: 'kumsenye-face',
-                version: 1,
-                fps: 24,
-                frames: rigFile.frames.map(() => ({ jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 })),
-              },
-            });
-          }
-          for (const s of bundle.sequences ?? []) {
-            if (s.flagged || !s.rig || !Array.isArray(s.rig.frames)) continue;
-            imported.push({
-              id: `rig-seq-${s.id}`,
-              label: `Seq · ${s.name}`,
-              source: 'dance-brain',
-              note: `Action Sequence (${s.clipNames.length} clips, ${s.totalFrames}f @ 24 fps, ${s.pelvisTravelMeters.toFixed(2)}m travel)`,
-              data: {
-                app: 'kumsenye-face',
-                version: 1,
-                fps: 24,
-                frames: s.rig.frames.map(() => ({ jawOpen: 0, mouthWide: 0, browRaise: 0, blink: 0 })),
-              },
-            });
-          }
-          if (imported.length === 0) {
-            notify('Library bundle contained no clean rigs to import.');
-            return;
-          }
-          setRigs((prev) => {
-            const existingIds = new Set(prev.map((r) => r.id));
-            const fresh = imported.filter((r) => !existingIds.has(r.id));
-            return [...fresh, ...prev];
-          });
-          notify(`Imported ${imported.length} rig(s) from Behavior Brain library into Timeline Room.`);
           return;
         }
         if (parsed.app === 'kumsenye-project') {
@@ -699,124 +789,61 @@ export default function App() {
           notify(`Loaded project “${proj.scene.title}”.`);
           return;
         }
-        if (parsed.app === 'kumsenye-brain') {
-          const check = validateBrainFile(parsed);
-          if (!check.ok) {
-            notify(check.error);
-            return;
-          }
-          const counts = await restoreBrainFile(check.brain, file.name);
-          notify(
-            `Restored brain "${check.brain.brainLabel}" — ${counts.trustedSeconds.toFixed(1)}s trusted (${counts.trustedClips} clips, ${counts.quarantinedCount} quarantined, DarkoNet ${counts.darkoNetVersion}).`
-          );
-          return;
-        }
-        if (parsed.app === 'kumsenye-moves') {
-          const res = await importMovesSeedFile(parsed, file.name);
-          if (!res.ok) {
-            notify(res.error);
-            return;
-          }
-          const shelves = Object.entries(res.shelfBreakdown)
-            .map(([k, v]) => `${k} ${v.toFixed(0)}s`)
-            .join(' · ');
-          notify(
-            `Seeded ${res.addedCount} move(s) (+${res.addedSeconds.toFixed(1)}s)${shelves ? ` — ${shelves}` : ''}${res.skippedDuplicateCount > 0 ? ` (${res.skippedDuplicateCount} duplicate skipped)` : ''}.`
-          );
-          return;
-        }
-        notify('Unrecognized JSON schema. Expected kumsenye-brain, kumsenye-moves, kumsenye-project, kumsenye-behavior-library, kumsenye-mocap, kumsenye-performance, or kumsenye-face.');
+        notify('Expected .zip project archive, kumsenye-project, kumsenye-performance, or kumsenye-face JSON.');
       } catch {
-        notify('Could not read JSON file.');
+        notify('Could not read file.');
       }
     },
-    [importRigJson, notify]
+    [handleImportProjectZip, importRigJson, notify]
   );
-
-  const handleExportProject = useCallback(() => {
-    const payload = buildKumsenyeProjectJson(scene, rigs, SEED_CAST);
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const slug = scene.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'scene';
-    a.href = url;
-    a.download = `${slug}.kumsenye-project.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify(`Exported ${slug}.kumsenye-project.json`);
-  }, [scene, rigs, notify]);
 
   const selectedClip = scene.clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedDialogue = selectedClip?.kind === 'dialogue' ? selectedClip : null;
 
-  const navItems: { key: WorkspaceTab; label: string }[] = [
+  const navRooms: { key: WorkspaceTab; label: string }[] = [
+    { key: 'gallery', label: 'Gallery' },
+    { key: 'rigging', label: 'Rigging' },
+    { key: 'face', label: 'Face Control' },
     { key: 'mocap', label: 'Mocap' },
-    { key: 'brain', label: 'Behavior Brain' },
-    { key: 'viewer', label: 'Viewer' },
-    { key: 'brain-panel', label: 'Brain' },
-    { key: 'oral', label: 'Oral' },
+    { key: 'stage', label: 'Stage' },
     { key: 'timeline', label: 'Timeline' },
+    { key: 'oral', label: 'Oral' },
     { key: 'heads', label: 'Heads' },
   ];
 
-  if (tab === 'home') {
-    return (
-      <>
-        <CenterStageHome
-          cast={SEED_CAST}
-          faceRigs={rigs}
-          sharedVsplats={sharedVsplats}
-          sharedIdle={sharedIdle}
-          onIngestStageFiles={handleIngestStageFiles}
-          onOpenRoom={setTab}
-          onNotify={notify}
-        />
-        {toast && (
-          <div
-            role="status"
-            className="fixed bottom-16 right-5 z-50 rounded-md border border-white/15 bg-[#1e2026] px-4 py-2.5 text-xs font-medium text-[#eceef0] shadow-lg"
-          >
-            {toast}
-          </div>
-        )}
-      </>
-    );
-  }
+  const isFullBleed =
+    tab === 'gallery' ||
+    tab === 'rigging' ||
+    tab === 'face' ||
+    tab === 'mocap' ||
+    tab === 'stage' ||
+    tab === 'oral';
 
   return (
-    <div className="min-h-screen bg-[#111214] text-[#eceef0] flex flex-col">
-      {/* Clean 3-Zone Top Bar (specialist rooms) */}
-      <header className="sticky top-0 z-30 border-b border-white/6 bg-[#111214]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-8 px-6 py-4">
-          <div className="flex items-center gap-4 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTab('home')}
-              className="font-display text-lg font-semibold tracking-tight text-[#eceef0] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Kumsenye
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('home')}
-              className="text-xs font-medium text-[#8d94a0] hover:text-[#eceef0] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              ← Stage
-            </button>
-          </div>
+    <div className="min-h-screen bg-[#11100f] text-[#ece9e2] flex flex-col">
+      {/* Clean 3-Zone Single-Line Top Bar — 8 Studio Rooms */}
+      <header className="sticky top-0 z-30 h-[52px] border-b border-white/8 bg-[#11100f] shrink-0">
+        <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-4 px-5">
+          {/* Zone 1: Wordmark */}
+          <button
+            type="button"
+            onClick={() => setTab('gallery')}
+            className="font-display text-base font-semibold tracking-tight text-[#ece9e2] whitespace-nowrap shrink-0 cursor-pointer hover:text-[#f2d08e] transition-colors"
+          >
+            Kumsenye
+          </button>
 
-          <nav className="flex items-center gap-7">
-            {navItems.map((item) => (
+          {/* Zone 2: All 8 Studio Rooms */}
+          <nav className="flex items-center gap-4 overflow-x-auto" aria-label="Studio rooms">
+            {navRooms.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setTab(item.key)}
-                className={`text-sm font-medium whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer border-b ${
+                className={`text-[12.5px] font-medium whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer border-b-2 ${
                   tab === item.key
-                    ? 'border-[#e09f3e] text-[#eceef0]'
-                    : 'border-transparent text-[#707784] hover:text-[#eceef0]'
+                    ? 'border-[#e09f3e] text-[#f4ede0]'
+                    : 'border-transparent text-[#857f75] hover:text-[#ece9e2]'
                 }`}
               >
                 {item.label}
@@ -824,41 +851,106 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Specs + Export Project ZIP */}
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setBlueprintsOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#857f75] hover:text-[#ece9e2] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Engineering Blueprints"
             >
               <Layers className="h-3.5 w-3.5 text-[#e09f3e]" />
-              Blueprints
+              Specs
             </button>
-            <a
-              href="/cast-loader.html"
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0"
-            >
-              Load Cast
-            </a>
             <button
               type="button"
-              onClick={handleExportProject}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-[#eceef0] hover:bg-white/[0.09] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => void handleExportProjectZip()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#e09f3e]/40 bg-[#e09f3e]/12 px-3 py-1.5 text-xs font-medium text-[#f4d08c] hover:bg-[#e09f3e]/22 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Export project + all uploaded models as ZIP"
             >
               <Download className="h-3.5 w-3.5" />
-              Export Project
+              Export ZIP
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Open Workspace */}
+      {/* Main Workspace */}
       <main
         className={
-          tab === 'mocap' || tab === 'oral' || tab === 'brain' || tab === 'brain-panel' || tab === 'viewer'
-            ? 'w-full flex-1'
+          isFullBleed
+            ? 'w-full flex-1 flex flex-col min-h-0'
             : 'mx-auto w-full max-w-[1380px] flex-1 px-6 py-6'
         }
       >
+        {tab === 'gallery' && (
+          <AssetGalleryRoom
+            uploads={uploads}
+            uploading={uploading}
+            onUploadFiles={handleUploadFiles}
+            onUpdateUploadMeta={handleUpdateUploadMeta}
+            onDeleteUpload={handleDeleteUpload}
+            onExportProjectZip={() => void handleExportProjectZip()}
+            onImportProjectZip={(f) => void handleImportProjectZip(f)}
+            onOpenInRigging={(rec) => {
+              setActiveUploadId(rec.id);
+              setRiggingUploadId(rec.id);
+              setTab('rigging');
+            }}
+            onOpenInFaceControl={(rec) => {
+              setActiveUploadId(rec.id);
+              setFaceUploadId(rec.id);
+              setTab('face');
+            }}
+            onOpenInMocap={(rec) => {
+              setActiveUploadId(rec.id);
+              setTab('mocap');
+            }}
+            onPlaceOnStage={(rec) => {
+              setActiveUploadId(rec.id);
+              setStageCastUploadId(rec.id);
+              setTab('stage');
+            }}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === 'rigging' && (
+          <RiggingRoom
+            uploads={uploads}
+            initialUploadId={riggingUploadId}
+            onUploadFiles={handleUploadFiles}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === 'face' && (
+          <FaceControlRoom
+            uploads={uploads}
+            initialUploadId={faceUploadId}
+            onUploadFiles={handleUploadFiles}
+            onUpdateUploadMeta={handleUpdateUploadMeta}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === 'stage' && (
+          <StageRoom
+            activeSet={activeSet}
+            activeLighting={activeLighting}
+            shots={shots}
+            activeShotId={activeShotId}
+            uploads={uploads}
+            initialCastUploadId={stageCastUploadId}
+            onChangeSet={setActiveSet}
+            onChangeLighting={setActiveLighting}
+            onSelectShot={handleSelectShot}
+            onAddShot={handleAddShot}
+            onDeleteShot={handleDeleteShot}
+            onNotify={notify}
+          />
+        )}
+
         {tab === 'timeline' && (
           <TimelineRoom
             scene={scene}
@@ -889,6 +981,9 @@ export default function App() {
             }}
             landmarkOverrides={landmarkOverrides}
             onUpdateLandmarks={handleUpdateLandmarks}
+            shots={shots}
+            onSelectShot={handleSelectShot}
+            onNotify={notify}
           />
         )}
 
@@ -901,6 +996,16 @@ export default function App() {
             sharedVsplatFiles={sharedVsplats}
             sharedIdleFile={sharedIdle}
             onIngestStageFiles={handleIngestStageFiles}
+            uploads={uploads}
+            activeUploadId={activeUploadId}
+            onSelectUpload={(id) => {
+              setActiveUploadId(id);
+              if (id) {
+                setRiggingUploadId(id);
+                setFaceUploadId(id);
+              }
+            }}
+            onUploadFiles={handleUploadFiles}
             onSaveRigToLibrary={(entry, bindToSelected, audio) => {
               setRigs((prev) => [entry, ...prev]);
               if (bindToSelected && selectedDialogue) {
@@ -917,44 +1022,9 @@ export default function App() {
                 setPlayheadFrame(selectedDialogue.startFrame);
                 setTab('timeline');
               } else {
-                notify(`Saved ${entry.label} (${entry.data.frames.length}f) to Rig Studio.`);
+                notify(`Saved ${entry.label} (${entry.data.frames.length}f) to Rig Library.`);
               }
             }}
-          />
-        )}
-
-        {tab === 'brain' && (
-          <DanceBrain
-            cast={SEED_CAST}
-            vsplatFiles={sharedVsplats}
-            idleFile={sharedIdle}
-            onIngestStageFiles={handleIngestStageFiles}
-            onSendDanceToTimeline={handleSendDanceToTimeline}
-            onNotify={notify}
-            initialJump={brainJump}
-          />
-        )}
-
-        {tab === 'viewer' && (
-          <BehaviorViewer
-            cast={SEED_CAST}
-            sharedVsplats={sharedVsplats}
-            sharedIdle={sharedIdle}
-            onIngestStageFiles={handleIngestStageFiles}
-            onOpenRoom={setTab}
-          />
-        )}
-
-        {tab === 'brain-panel' && (
-          <BrainPanel
-            onJumpToFrameLab={(entryId, frameIndex) => {
-              setBrainJump({ entryId, frameIndex, nonce: Date.now() });
-              setTab('brain');
-            }}
-            onQueueAutoPick={(candidates) => {
-              notify(`Queued ${candidates.length} licensed auto-pick window(s) for Seed review.`);
-            }}
-            onNotify={notify}
           />
         )}
 
@@ -999,14 +1069,12 @@ export default function App() {
         )}
       </main>
 
-      {/* Collapsible Blueprints Drawer (Amendment 19) */}
       <BlueprintsDrawer open={blueprintsOpen} onClose={() => setBlueprintsOpen(false)} />
 
-      {/* Non-intrusive toast notification */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 rounded-md border border-white/15 bg-[#1e2026] px-4 py-2.5 text-xs font-medium text-[#eceef0] shadow-lg"
+          className="fixed bottom-5 right-5 z-50 rounded-md border border-white/15 bg-[#1b1917] px-4 py-2.5 text-xs font-medium text-[#ece9e2] shadow-lg"
         >
           {toast}
         </div>

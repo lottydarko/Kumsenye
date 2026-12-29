@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BodyBoneEulerMap, BodyBoneName, BodyFraming } from '../types/kumsenye';
 import { BODY_TRACKED_BONES } from '../types/kumsenye';
+import { withQuietTfliteInfo } from './faceTracker';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const POSE_MODEL_FULL_URL =
@@ -409,17 +410,24 @@ export function solveBodyPoseToRig(
     toLmIdx: number,
     smoothAlpha: number,
     minVis = 0.42,
-    maxDeg = 160
+    maxDeg = 160,
+    fallbackRestDir?: readonly [number, number, number]
   ) => {
     if (nVis(fromLmIdx) < minVis || nVis(toLmIdx) < minVis) return;
     const pRest = rest.restWorldPos.get(name);
     const cRest = rest.restWorldPos.get(childBone);
     const qRest = rest.restWorldQuat.get(name);
-    if (!pRest || !cRest || !qRest) return;
+    if (!pRest || !qRest) return;
 
-    _vRestDir.subVectors(cRest, pRest);
-    if (_vRestDir.lengthSq() < 1e-6) return;
-    _vRestDir.normalize();
+    if (cRest) {
+      _vRestDir.subVectors(cRest, pRest);
+      if (_vRestDir.lengthSq() < 1e-6) return;
+      _vRestDir.normalize();
+    } else if (fallbackRestDir) {
+      _vRestDir.set(fallbackRestDir[0], fallbackRestDir[1], fallbackRestDir[2]).normalize();
+    } else {
+      return;
+    }
 
     wPos(fromLmIdx, _vA);
     wPos(toLmIdx, _vB);
@@ -508,17 +516,17 @@ export function solveBodyPoseToRig(
         .normalize();
 
       const spineNames: BodyBoneName[] = ['spine_01', 'spine_02', 'spine_03', 'spine_04', 'spine_05'];
-      const weights = [0.16, 0.18, 0.22, 0.22, 0.22];
+      const presentSpines = spineNames.filter((s) => rest.restWorldQuat.has(s));
       const stepQ = new THREE.Quaternion();
-      for (let i = 0; i < spineNames.length; i += 1) {
-        const sName = spineNames[i];
+      for (let i = 0; i < presentSpines.length; i += 1) {
+        const sName = presentSpines[i];
         const sRestQ = rest.restWorldQuat.get(sName);
         if (!sRestQ) continue;
-        // Blend partial fraction smoothly down the vertebral column
-        const frac = weights.slice(0, i + 1).reduce((a, b) => a + b, 0);
+        // Distribute total torso delta evenly across actually present spine bones so the top reaches 1.0
+        const frac = (i + 1) / presentSpines.length;
         stepQ.slerpQuaternions(_qIdent, spineTotalDelta, frac).normalize();
         _qTargetW.copy(stepQ).multiply(sRestQ).normalize();
-        commitBoneWorldQ(sName, _qTargetW, 0.30, 26);
+        commitBoneWorldQ(sName, _qTargetW, 0.30, presentSpines.length <= 2 ? 42 : 26);
       }
     }
   }
@@ -537,8 +545,17 @@ export function solveBodyPoseToRig(
       const headUp = new THREE.Vector3().crossVectors(headFwdRaw, headRight).normalize();
       makeFrameDelta(headRight, headUp, _qBasisDelta);
 
-      const spineTopW = posedWorld.get('spine_05') ?? rest.restWorldQuat.get('spine_05') ?? _qIdent;
-      const spineTopRest = rest.restWorldQuat.get('spine_05') ?? _qIdent;
+      const spineTopCandidates: BodyBoneName[] = [
+        'spine_05',
+        'spine_04',
+        'spine_03',
+        'spine_02',
+        'spine_01',
+        'pelvis',
+      ];
+      const spineTopKey = spineTopCandidates.find((k) => rest.restWorldQuat.has(k));
+      const spineTopW = spineTopKey ? posedWorld.get(spineTopKey) ?? rest.restWorldQuat.get(spineTopKey) ?? _qIdent : _qIdent;
+      const spineTopRest = spineTopKey ? rest.restWorldQuat.get(spineTopKey) ?? _qIdent : _qIdent;
       const spineTopDelta = new THREE.Quaternion().copy(spineTopW).multiply(spineTopRest.clone().invert()).normalize();
       const headRelDelta = new THREE.Quaternion()
         .copy(spineTopDelta)
@@ -547,9 +564,9 @@ export function solveBodyPoseToRig(
         .normalize();
 
       const neckFracs: [BodyBoneName, number, number][] = [
-        ['neck_01', 0.22, 22],
-        ['neck_02', 0.45, 22],
-        ['head', 1.0, 52],
+        ['neck_01', 0.28, 26],
+        ['neck_02', 0.5, 24],
+        ['head', 1.0, 56],
       ];
       for (const [bName, frac, maxD] of neckFracs) {
         const bRestQ = rest.restWorldQuat.get(bName);
@@ -628,9 +645,9 @@ export function solveBodyPoseToRig(
   // --- 5. Leg chains (STRICT waist-up honesty: OMIT completely when not full-body!) ---
   if (framing === 'full') {
     aimBone('thigh_l', 'calf_l', hpIdx.l, knIdx.l, 0.34, 0.5, 115);
-    aimBone('calf_l', 'foot_l', knIdx.l, akIdx.l, 0.38, 0.5, 135);
+    aimBone('calf_l', 'foot_l', knIdx.l, akIdx.l, 0.38, 0.5, 135, [0, -1, 0]);
     aimBone('thigh_r', 'calf_r', hpIdx.r, knIdx.r, 0.34, 0.5, 115);
-    aimBone('calf_r', 'foot_r', knIdx.r, akIdx.r, 0.38, 0.5, 135);
+    aimBone('calf_r', 'foot_r', knIdx.r, akIdx.r, 0.38, 0.5, 135, [0, -1, 0]);
 
     // Gentle foot orientation toward toe tip
     const aimFoot = (name: BodyBoneName, ankle: number, footTip: number) => {
@@ -1015,7 +1032,12 @@ export async function createPoseTracker(
   options?: CreatePoseTrackerOptions
 ): Promise<MediaPipePoseTracker> {
   const vision = await getVision();
-  const fileset = await vision.FilesetResolver.forVisionTasks(WASM_URL);
+  let fileset;
+  try {
+    fileset = await vision.FilesetResolver.forVisionTasks('/mediapipe/wasm');
+  } catch {
+    fileset = await vision.FilesetResolver.forVisionTasks(WASM_URL);
+  }
 
   const commonOpts = {
     runningMode: 'VIDEO' as const,
@@ -1035,10 +1057,12 @@ export async function createPoseTracker(
   let lastErr: unknown = null;
   for (const a of attempts) {
     try {
-      landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: a.url, delegate: a.delegate },
-        ...commonOpts,
-      });
+      landmarker = await withQuietTfliteInfo(() =>
+        vision.PoseLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: a.url, delegate: a.delegate },
+          ...commonOpts,
+        })
+      );
       break;
     } catch (err) {
       lastErr = err;
@@ -1050,45 +1074,59 @@ export async function createPoseTracker(
 
   let secondaryPose: Awaited<ReturnType<VisionModule['PoseLandmarker']['createFromOptions']>> | null = null;
   let handLandmarker: Awaited<ReturnType<VisionModule['HandLandmarker']['createFromOptions']>> | null = null;
+  let closed = false;
 
-  // §4f.1 Secondary lite pose estimator for real ensemble agreement (non-fatal if offline)
-  try {
-    secondaryPose = await vision.PoseLandmarker.createFromOptions(fileset, {
+  // Load secondary pose & hand models in background so main body tracking begins immediately
+  void withQuietTfliteInfo(() =>
+    vision.PoseLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: POSE_MODEL_LITE_URL, delegate: 'CPU' },
       runningMode: 'VIDEO',
       numPoses: 1,
       minPoseDetectionConfidence: 0.4,
       minPosePresenceConfidence: 0.4,
       minTrackingConfidence: 0.4,
+    })
+  )
+    .then((m) => {
+      if (closed) {
+        try { m.close(); } catch { /* ignore */ }
+      } else {
+        secondaryPose = m;
+      }
+    })
+    .catch(() => {
+      secondaryPose = null;
     });
-  } catch {
-    secondaryPose = null;
-  }
 
-  // §4e HandLandmarker 21-landmark left/right tracker (graceful fallback if asset blocked)
-  try {
-    handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+  void withQuietTfliteInfo(() =>
+    vision.HandLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'GPU' },
       runningMode: 'VIDEO',
       numHands: 2,
       minHandDetectionConfidence: 0.38,
       minHandPresenceConfidence: 0.38,
       minTrackingConfidence: 0.38,
-    });
-  } catch {
-    try {
-      handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+    }).catch(() =>
+      vision.HandLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'CPU' },
         runningMode: 'VIDEO',
         numHands: 2,
         minHandDetectionConfidence: 0.38,
         minHandPresenceConfidence: 0.38,
         minTrackingConfidence: 0.38,
-      });
-    } catch {
+      })
+    )
+  )
+    .then((m) => {
+      if (closed) {
+        try { m.close(); } catch { /* ignore */ }
+      } else {
+        handLandmarker = m;
+      }
+    })
+    .catch(() => {
       handLandmarker = null;
-    }
-  }
+    });
 
   let lastTimestampMs = -1;
   let frameCounter = 0;
@@ -1258,6 +1296,7 @@ export async function createPoseTracker(
       neutralPelvisRef = null;
     },
     close() {
+      closed = true;
       try {
         landmarker?.close();
         secondaryPose?.close();

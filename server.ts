@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +76,22 @@ async function fetchArchiveWithSafeRedirects(
 async function createServer() {
   const app = express();
   app.disable('x-powered-by');
+
+  // Serve installed @mediapipe/tasks-vision WASM files locally (matches package.json version exactly)
+  const mediapipeWasmDir = path.resolve(__dirname, 'node_modules/@mediapipe/tasks-vision/wasm');
+  if (fs.existsSync(mediapipeWasmDir)) {
+    app.use(
+      '/mediapipe/wasm',
+      express.static(mediapipeWasmDir, {
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.wasm')) {
+            res.setHeader('Content-Type', 'application/wasm');
+          }
+        },
+      })
+    );
+  }
 
   // Same-origin streaming proxy for public-domain Archive.org MP4 media bytes.
   // Bypasses mirror hosts that omit Access-Control-Allow-Origin while strictly
@@ -473,6 +490,373 @@ async function createServer() {
   };
   app.get(/^\/api\/ia\/[^/]+\/.+$/, handleIaByIdentifier);
   app.head(/^\/api\/ia\/[^/]+\/.+$/, handleIaByIdentifier);
+
+  // Serve real studio assets from /engine/ (read-only, skips missing files cleanly)
+  const engineDir = path.resolve(__dirname, 'engine');
+  app.use('/engine', express.static(engineDir));
+
+  interface StudioAssetEntry {
+    id: string;
+    name: string;
+    category: 'characters' | 'props' | 'sets' | 'city';
+    format: 'glb' | 'gltf' | 'fbx' | 'vsplat';
+    url: string;
+    downloadUrl: string;
+    sizeBytes: number;
+    relPath: string;
+    hasMissingTextures: boolean;
+    sourceNote: string;
+  }
+
+  function classifyEngineAsset(relPath: string): {
+    category: 'characters' | 'props' | 'sets' | 'city';
+    sourceNote: string;
+  } {
+    const lower = relPath.toLowerCase();
+    if (
+      lower.includes('road_barrier') ||
+      lower.includes('fire_hydrant') ||
+      lower.includes('street_seating') ||
+      lower.includes('covered_car')
+    ) {
+      return { category: 'city', sourceNote: 'CC0 City street kit asset' };
+    }
+    if (
+      lower.includes('lotty') ||
+      lower.includes('pack-arkit') ||
+      lower.includes('formation-') ||
+      lower.includes('heads/')
+    ) {
+      return { category: 'characters', sourceNote: 'Studio character / head asset' };
+    }
+    if (lower.includes('set') || lower.includes('room') || lower.includes('dome') || lower.includes('house')) {
+      return { category: 'sets', sourceNote: 'Studio stage set' };
+    }
+    return { category: 'props', sourceNote: 'CC0 / Studio prop asset' };
+  }
+
+  function detectMissingGltfTextures(absPath: string): boolean {
+    if (!/\.gltf$/i.test(absPath)) return false;
+    try {
+      const raw = fs.readFileSync(absPath, 'utf-8');
+      const parsed = JSON.parse(raw) as { images?: { uri?: string }[] };
+      const dir = path.dirname(absPath);
+      for (const img of parsed.images ?? []) {
+        if (!img?.uri || /^data:|^https?:\/\//i.test(img.uri)) continue;
+        const target = path.resolve(dir, img.uri);
+        if (!fs.existsSync(target)) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function scanEngineAssets(dir: string, acc: StudioAssetEntry[] = []): StudioAssetEntry[] {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return acc;
+    }
+    for (const ent of entries) {
+      if (ent.name === 'node_modules' || ent.name === 'vendor') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        scanEngineAssets(full, acc);
+      } else if (/\.(glb|gltf|fbx|vsplat)$/i.test(ent.name)) {
+        const relPath = path.relative(engineDir, full).split(path.sep).join('/');
+        const ext = path.extname(ent.name).slice(1).toLowerCase() as StudioAssetEntry['format'];
+        let sizeBytes = 0;
+        try {
+          sizeBytes = fs.statSync(full).size;
+        } catch {
+          sizeBytes = 0;
+        }
+        const { category, sourceNote } = classifyEngineAsset(relPath);
+        const rawBase = path.basename(ent.name, path.extname(ent.name)).replace(/_1k$/i, '');
+        const cleanName = rawBase
+          .replace(/^formation-/, '')
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\w/g, (m) => m.toUpperCase());
+        const encodedRel = relPath
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/');
+        acc.push({
+          id: `engine:${relPath}`,
+          name: cleanName,
+          category,
+          format: ext,
+          url: `/engine/${encodedRel}`,
+          downloadUrl: `/api/download-asset?path=${encodeURIComponent(relPath)}`,
+          sizeBytes,
+          relPath,
+          hasMissingTextures: detectMissingGltfTextures(full),
+          sourceNote,
+        });
+      }
+    }
+    return acc;
+  }
+
+  app.get('/api/assets', (_req, res) => {
+    try {
+      const assets = scanEngineAssets(engineDir).sort((a, b) =>
+        a.category.localeCompare(b.category) || a.name.localeCompare(b.name)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ assets, count: assets.length });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to scan engine assets.',
+      });
+    }
+  });
+
+  app.get('/api/download-asset', (req, res) => {
+    const raw = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    if (!raw || raw.includes('..') || raw.startsWith('/') || raw.includes('\\')) {
+      res.status(400).json({ error: 'Invalid asset path.' });
+      return;
+    }
+    const target = path.resolve(engineDir, raw);
+    if (!target.startsWith(engineDir + path.sep) || !fs.existsSync(target)) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+    if (!/\.(glb|gltf|fbx|vsplat)$/i.test(target)) {
+      res.status(400).json({ error: 'Unsupported download type.' });
+      return;
+    }
+    res.download(target, path.basename(target));
+  });
+
+  // Permanent project upload storage (storage/uploads/) — no stock models returned
+  const uploadsDir = path.resolve(__dirname, 'storage', 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const UPLOAD_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/;
+  const ALLOWED_UPLOAD_EXT_RE = /^(glb|gltf|fbx|zip)$/i;
+
+  interface StoredUploadMeta {
+    id: string;
+    name: string;
+    originalFileName: string;
+    category: 'characters' | 'props' | 'sets' | 'city';
+    format: 'glb' | 'gltf' | 'fbx';
+    sizeBytes: number;
+    uploadedAt: string;
+    thumbnailDataUrl?: string | null;
+    boneCount?: number;
+    morphCount?: number;
+    animationNames?: string[];
+    notes?: string;
+    hasMissingTextures?: boolean;
+    fileExt: string;
+  }
+
+  function safeMetaPath(id: string): string | null {
+    if (!UPLOAD_ID_RE.test(id)) return null;
+    const p = path.resolve(uploadsDir, `${id}.meta.json`);
+    return p.startsWith(uploadsDir + path.sep) ? p : null;
+  }
+
+  function safeDataPath(id: string, ext: string): string | null {
+    if (!UPLOAD_ID_RE.test(id) || !ALLOWED_UPLOAD_EXT_RE.test(ext)) return null;
+    const p = path.resolve(uploadsDir, `${id}.${ext.toLowerCase()}`);
+    return p.startsWith(uploadsDir + path.sep) ? p : null;
+  }
+
+  app.get('/api/uploads', (_req, res) => {
+    try {
+      const files = fs.readdirSync(uploadsDir).filter((f) => f.endsWith('.meta.json'));
+      const items: StoredUploadMeta[] = [];
+      for (const f of files) {
+        try {
+          const raw = fs.readFileSync(path.join(uploadsDir, f), 'utf-8');
+          const parsed = JSON.parse(raw) as StoredUploadMeta;
+          if (!parsed?.id || !UPLOAD_ID_RE.test(parsed.id)) continue;
+          const dataPath = safeDataPath(parsed.id, parsed.fileExt || parsed.format);
+          if (!dataPath || !fs.existsSync(dataPath)) continue;
+          items.push(parsed);
+        } catch {
+          // Skip corrupt metadata record
+        }
+      }
+      items.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ uploads: items });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to list uploads.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/uploads',
+    express.raw({ type: ['application/octet-stream', 'model/*', 'application/zip'], limit: '200mb' }),
+    (req, res) => {
+      try {
+        const metaHeader = req.headers['x-upload-meta'];
+        if (typeof metaHeader !== 'string' || !metaHeader) {
+          res.status(400).json({ error: 'Missing x-upload-meta header.' });
+          return;
+        }
+        const meta = JSON.parse(Buffer.from(metaHeader, 'base64').toString('utf-8')) as Partial<StoredUploadMeta>;
+        const id = typeof meta.id === 'string' ? meta.id.trim() : '';
+        const ext = (meta.fileExt || meta.format || '').toLowerCase().replace(/^\./, '');
+        if (!UPLOAD_ID_RE.test(id) || !ALLOWED_UPLOAD_EXT_RE.test(ext)) {
+          res.status(400).json({ error: 'Invalid upload id or unsupported file format.' });
+          return;
+        }
+        const body = req.body;
+        if (!Buffer.isBuffer(body) || body.length === 0) {
+          res.status(400).json({ error: 'Empty upload body.' });
+          return;
+        }
+        const dataPath = safeDataPath(id, ext);
+        const metaPath = safeMetaPath(id);
+        if (!dataPath || !metaPath) {
+          res.status(400).json({ error: 'Invalid storage path.' });
+          return;
+        }
+        const cat =
+          meta.category === 'characters' ||
+          meta.category === 'props' ||
+          meta.category === 'sets' ||
+          meta.category === 'city'
+            ? meta.category
+            : 'props';
+        const fmt = ext === 'fbx' ? 'fbx' : ext === 'gltf' ? 'gltf' : 'glb';
+        const record: StoredUploadMeta = {
+          id,
+          name: String(meta.name || id).slice(0, 140),
+          originalFileName: path.basename(String(meta.originalFileName || `${id}.${ext}`)).slice(0, 200),
+          category: cat,
+          format: fmt,
+          sizeBytes: body.length,
+          uploadedAt: typeof meta.uploadedAt === 'string' ? meta.uploadedAt : new Date().toISOString(),
+          thumbnailDataUrl:
+            typeof meta.thumbnailDataUrl === 'string' && meta.thumbnailDataUrl.startsWith('data:image/')
+              ? meta.thumbnailDataUrl
+              : null,
+          boneCount: typeof meta.boneCount === 'number' ? meta.boneCount : undefined,
+          morphCount: typeof meta.morphCount === 'number' ? meta.morphCount : undefined,
+          animationNames: Array.isArray(meta.animationNames)
+            ? meta.animationNames.map((n) => String(n).slice(0, 100)).slice(0, 64)
+            : undefined,
+          notes: typeof meta.notes === 'string' ? meta.notes.slice(0, 400) : undefined,
+          hasMissingTextures: Boolean(meta.hasMissingTextures),
+          fileExt: ext,
+        };
+        const tmpData = `${dataPath}.tmp`;
+        const tmpMeta = `${metaPath}.tmp`;
+        fs.writeFileSync(tmpData, body);
+        fs.renameSync(tmpData, dataPath);
+        fs.writeFileSync(tmpMeta, JSON.stringify(record, null, 2), 'utf-8');
+        fs.renameSync(tmpMeta, metaPath);
+        res.status(201).json({ upload: record });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to save upload.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/uploads/:id/file', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const metaPath = safeMetaPath(id);
+    if (!metaPath || !fs.existsSync(metaPath)) {
+      res.status(404).json({ error: 'Upload not found.' });
+      return;
+    }
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StoredUploadMeta;
+      const dataPath = safeDataPath(id, meta.fileExt || meta.format);
+      if (!dataPath || !fs.existsSync(dataPath)) {
+        res.status(404).json({ error: 'Upload binary missing.' });
+        return;
+      }
+      if (req.query.download === '1') {
+        res.download(dataPath, meta.originalFileName || `${meta.name}.${meta.format}`);
+        return;
+      }
+      const mime =
+        meta.format === 'glb'
+          ? 'model/gltf-binary'
+          : meta.format === 'gltf'
+            ? 'model/gltf+json'
+            : 'application/octet-stream';
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+      res.sendFile(dataPath);
+    } catch {
+      res.status(500).json({ error: 'Failed to serve upload.' });
+    }
+  });
+
+  app.patch('/api/uploads/:id', express.json({ limit: '2mb' }), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const metaPath = safeMetaPath(id);
+    if (!metaPath || !fs.existsSync(metaPath)) {
+      res.status(404).json({ error: 'Upload not found.' });
+      return;
+    }
+    try {
+      const existing = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StoredUploadMeta;
+      const patch = (req.body || {}) as Partial<StoredUploadMeta>;
+      const updated: StoredUploadMeta = {
+        ...existing,
+        ...(typeof patch.name === 'string' && patch.name.trim() ? { name: patch.name.trim().slice(0, 140) } : {}),
+        ...(patch.category === 'characters' ||
+        patch.category === 'props' ||
+        patch.category === 'sets' ||
+        patch.category === 'city'
+          ? { category: patch.category }
+          : {}),
+        ...(patch.thumbnailDataUrl === null ||
+        (typeof patch.thumbnailDataUrl === 'string' && patch.thumbnailDataUrl.startsWith('data:image/'))
+          ? { thumbnailDataUrl: patch.thumbnailDataUrl }
+          : {}),
+        ...(typeof patch.boneCount === 'number' ? { boneCount: patch.boneCount } : {}),
+        ...(typeof patch.morphCount === 'number' ? { morphCount: patch.morphCount } : {}),
+        ...(Array.isArray(patch.animationNames)
+          ? { animationNames: patch.animationNames.map((n) => String(n).slice(0, 100)).slice(0, 64) }
+          : {}),
+        ...(typeof patch.notes === 'string' ? { notes: patch.notes.slice(0, 400) } : {}),
+        ...(typeof patch.hasMissingTextures === 'boolean'
+          ? { hasMissingTextures: patch.hasMissingTextures }
+          : {}),
+      };
+      const tmpMeta = `${metaPath}.tmp`;
+      fs.writeFileSync(tmpMeta, JSON.stringify(updated, null, 2), 'utf-8');
+      fs.renameSync(tmpMeta, metaPath);
+      res.json({ upload: updated });
+    } catch {
+      res.status(500).json({ error: 'Failed to update upload metadata.' });
+    }
+  });
+
+  app.delete('/api/uploads/:id', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const metaPath = safeMetaPath(id);
+    if (!metaPath || !fs.existsSync(metaPath)) {
+      res.status(404).json({ error: 'Upload not found.' });
+      return;
+    }
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StoredUploadMeta;
+      const dataPath = safeDataPath(id, meta.fileExt || meta.format);
+      if (dataPath && fs.existsSync(dataPath)) fs.unlinkSync(dataPath);
+      fs.unlinkSync(metaPath);
+      res.json({ deleted: true, id });
+    } catch {
+      res.status(500).json({ error: 'Failed to delete upload.' });
+    }
+  });
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

@@ -58,6 +58,14 @@ import {
   type MediaPipeFaceTracker,
   type RawLipSample,
 } from '../lib/faceTracker';
+import {
+  clearFaceOverlayConfig,
+  DEFAULT_FACE_OVERLAY_CONFIG,
+  loadFaceOverlayConfig,
+  saveFaceOverlayConfig,
+  type FaceOverlayConfig,
+  type FaceOverlayStyle,
+} from '../lib/faceOverlaySystem';
 import { savePersonFaceCapture } from '../lib/faceLibrary';
 import { evaluateMirrorSymmetry } from '../lib/graftEngine';
 import { computeComparisonStats } from '../lib/lipCalibration';
@@ -95,6 +103,12 @@ import {
   type StageCameraMode,
   type VSplatAssetReport,
 } from './VSplatStage';
+import {
+  UploadedMocapStage,
+  type UploadedHeadPose,
+  type UploadedStageStats,
+} from './UploadedMocapStage';
+import type { StudioLightingPreset, UploadedModelRecord } from '../types/kumsenye';
 
 const MUSCLE_MAP_KEY = 'kumsenye_muscle_map_v1';
 
@@ -179,6 +193,10 @@ interface MocapStudioProps {
   sharedVsplatFiles?: Record<string, BinaryAsset>;
   sharedIdleFile?: BinaryAsset | null;
   onIngestStageFiles?: (files: File[]) => Promise<void>;
+  uploads?: UploadedModelRecord[];
+  activeUploadId?: string | null;
+  onSelectUpload?: (id: string | null) => void;
+  onUploadFiles?: (files: File[]) => Promise<UploadedModelRecord[]>;
   onSaveRigToLibrary: (
     entry: RigLibraryEntry,
     bindToSelected: boolean,
@@ -393,12 +411,62 @@ export function MocapStudio({
   sharedVsplatFiles,
   sharedIdleFile,
   onIngestStageFiles,
+  uploads = [],
+  activeUploadId,
+  onSelectUpload,
+  onUploadFiles,
   onSaveRigToLibrary,
 }: MocapStudioProps) {
   const vsplatCast = cast.filter((c) => c.kind === 'vsplat');
   const [targetCastId, setTargetCastId] = useState(vsplatCast[0]?.id ?? 'lotty');
+  const [stageKind, setStageKind] = useState<'uploaded' | 'vsplat'>('uploaded');
+  const [localUploadId, setLocalUploadId] = useState<string | null>(activeUploadId ?? null);
+  const [stageLighting, setStageLighting] = useState<StudioLightingPreset>('THE ROOM');
+  const [showUploadSkel, setShowUploadSkel] = useState(true);
+  const [uploadedStats, setUploadedStats] = useState<UploadedStageStats>({
+    loaded: false,
+    name: '',
+    totalBones: 0,
+    mappedContractBones: 0,
+    morphCount: 0,
+    heightM: 1.9,
+  });
+  const fileUploadModelRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (activeUploadId !== undefined) setLocalUploadId(activeUploadId);
+  }, [activeUploadId]);
+
+  const effectiveUploadId = activeUploadId !== undefined ? activeUploadId : localUploadId;
+  const activeUploadRecord = uploads.find((u) => u.id === effectiveUploadId) ?? null;
+
+  const chooseUpload = (id: string | null) => {
+    setLocalUploadId(id);
+    onSelectUpload?.(id);
+  };
+
+  const overlayModelKey = activeUploadRecord?.id ?? 'default';
+  const [overlayConfig, setOverlayConfig] = useState<FaceOverlayConfig>(() =>
+    loadFaceOverlayConfig(overlayModelKey)
+  );
+  const [overlayPanelOpen, setOverlayPanelOpen] = useState(false);
+  const [overlaySource, setOverlaySource] = useState<'detecting' | 'mediapipe' | 'pixel' | 'geometry' | 'off'>('off');
+  const [redetectSignal, setRedetectSignal] = useState(0);
+
+  useEffect(() => {
+    setOverlayConfig(loadFaceOverlayConfig(overlayModelKey));
+  }, [overlayModelKey]);
+
+  const updateOverlayCfg = (patch: Partial<FaceOverlayConfig>) => {
+    setOverlayConfig((prev) => {
+      const next = { ...prev, ...patch };
+      saveFaceOverlayConfig(overlayModelKey, next);
+      return next;
+    });
+  };
+
   const [mode, setMode] = useState<InputMode>('test');
-  const [sensitivity, setSensitivity] = useState(1.1);
+  const [sensitivity, setSensitivity] = useState(1.0);
   const [neutralExpr, setNeutralExpr] = useState<LiveExpression>(NEUTRAL_EXPRESSION);
   const [cameraMode, setCameraMode] = useState<StageCameraMode>('face');
   const [resetSignal, setResetSignal] = useState(0);
@@ -495,6 +563,7 @@ export function MocapStudio({
 
   // Expression, body pose & combined recording state
   const [liveExpr, setLiveExpr] = useState<LiveExpression>(NEUTRAL_EXPRESSION);
+  const [liveHeadPose, setLiveHeadPose] = useState<UploadedHeadPose | null>(null);
   const [liveBodyPose, setLiveBodyPose] = useState<BodyBoneEulerMap | null>(null);
   const [livePelvisSway, setLivePelvisSway] = useState<[number, number, number] | null>(null);
   const [bodyFraming, setBodyFraming] = useState<BodyFraming>('none');
@@ -598,6 +667,7 @@ export function MocapStudio({
       poseTrackerRef.current = null;
     }
     latestBodyPoseRef.current = EMPTY_BODY_POSE;
+    setLiveHeadPose(null);
     setLiveBodyPose(null);
     setLivePelvisSway(null);
     setBodyFraming('none');
@@ -1091,69 +1161,88 @@ export function MocapStudio({
       const tracker = trackerRef.current;
       if (video && tracker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime;
-        const { landmarks, expression, muscleConfidence, features, aiPrediction, rawSample, avgLuma } =
-          tracker.detectVideoFrame(video, now, true, trainedModelRef.current);
-        if (muscleConfidence) setLiveMuscleConf(muscleConfidence);
+        let expression: LiveExpression | undefined;
+        let avgLuma: number | undefined;
+        try {
+          const fRes = tracker.detectVideoFrame(video, now, true, trainedModelRef.current);
+          const { landmarks, muscleConfidence, features, aiPrediction, rawSample, structure } = fRes;
+          expression = fRes.expression;
+          avgLuma = fRes.avgLuma;
+          if (muscleConfidence) setLiveMuscleConf(muscleConfidence);
 
-        if (expression) {
-          missHoldFrames = 0;
-          drawDots(camOverlayRef.current, video, landmarks, true, expression);
-          if (!localFaceLocked) {
-            localFaceLocked = true;
-            setFaceLocked(true);
-          }
-          latestRawRef.current = expression;
-          latestRawSampleRef.current = rawSample ?? null;
-          recordTrainingFeature(features, now);
-          if (aiPrediction) setAiPred(aiPrediction);
-          const next = smoothExpression(
-            latestExprRef.current,
-            expression,
-            neutralRef.current,
-            sensitivityRef.current
-          );
-          latestExprRef.current = next;
-          setLiveExpr(next);
-        } else {
-          // Hold last face lock briefly across momentary dim-room or fast-motion misses
-          missHoldFrames += 1;
-          if (missHoldFrames > 10) {
-            drawDots(camOverlayRef.current, video, undefined, true);
-            if (localFaceLocked) {
-              localFaceLocked = false;
-              setFaceLocked(false);
+          if (expression) {
+            missHoldFrames = 0;
+            drawDots(camOverlayRef.current, video, landmarks, true, expression);
+            if (!localFaceLocked) {
+              localFaceLocked = true;
+              setFaceLocked(true);
+            }
+            if (structure) {
+              setLiveHeadPose({
+                pitch: Math.max(-38, Math.min(38, structure.headPitchDeg * 0.75)),
+                yaw: Math.max(-52, Math.min(52, -structure.headYawDeg * 0.85)),
+                roll: Math.max(-32, Math.min(32, structure.headRollDeg * 0.7)),
+              });
+            }
+            latestRawRef.current = expression;
+            latestRawSampleRef.current = rawSample ?? null;
+            recordTrainingFeature(features, now);
+            if (aiPrediction) setAiPred(aiPrediction);
+            const next = smoothExpression(
+              latestExprRef.current,
+              expression,
+              neutralRef.current,
+              sensitivityRef.current
+            );
+            latestExprRef.current = next;
+            setLiveExpr(next);
+          } else {
+            // Hold last face lock briefly across momentary dim-room or fast-motion misses
+            missHoldFrames += 1;
+            if (missHoldFrames > 10) {
+              drawDots(camOverlayRef.current, video, undefined, true);
+              if (localFaceLocked) {
+                localFaceLocked = false;
+                setFaceLocked(false);
+              }
             }
           }
+        } catch (err) {
+          console.warn('[mocap] face frame skipped:', err);
         }
 
         // Run Pose Landmarker (33 world landmarks) on the exact same camera frame
         const poseTracker = poseTrackerRef.current;
         if (poseTracker) {
-          const bPose = poseTracker.detectVideoFrame(
-            video,
-            now,
-            rigRestSnapshotRef.current,
-            true
-          );
-          latestBodyPoseRef.current = bPose;
-          setBodyFraming((prev) => (prev === bPose.framing ? prev : bPose.framing));
-          setLiveBodyPose(Object.keys(bPose.bones).length > 0 ? bPose.bones : null);
-          setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
+          try {
+            const bPose = poseTracker.detectVideoFrame(
+              video,
+              now,
+              rigRestSnapshotRef.current,
+              true
+            );
+            latestBodyPoseRef.current = bPose;
+            setBodyFraming((prev) => (prev === bPose.framing ? prev : bPose.framing));
+            setLiveBodyPose(Object.keys(bPose.bones).length > 0 ? bPose.bones : null);
+            setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
 
-          // Draw framing outline (green = full, amber = waist-up) + tracked skeleton on top of overlay
-          const ov = camOverlayRef.current;
-          if (ov) {
-            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
-              ov.width = video.videoWidth;
-              ov.height = video.videoHeight;
-            }
-            const oCtx = ov.getContext('2d');
-            if (oCtx) {
-              if (!expression) {
-                oCtx.clearRect(0, 0, ov.width, ov.height);
+            // Draw framing outline (green = full, amber = waist-up) + tracked skeleton on top of overlay
+            const ov = camOverlayRef.current;
+            if (ov) {
+              if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+                ov.width = video.videoWidth;
+                ov.height = video.videoHeight;
               }
-              drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, true);
+              const oCtx = ov.getContext('2d');
+              if (oCtx) {
+                if (!expression) {
+                  oCtx.clearRect(0, 0, ov.width, ov.height);
+                }
+                drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, true);
+              }
             }
+          } catch (err) {
+            console.warn('[mocap] pose frame skipped:', err);
           }
         }
 
@@ -1241,8 +1330,13 @@ export function MocapStudio({
       trackerRef.current = await createFaceTracker('VIDEO', false);
       setVideoTrackerReady(true);
       faceOk = true;
-    } catch {
+    } catch (err) {
       setVideoTrackerReady(false);
+      setErrorMessage(
+        err instanceof Error
+          ? `Face tracker failed: ${err.message} — body/audio fallback active.`
+          : 'Face tracker failed to load — body/audio fallback active.'
+      );
     }
 
     // Load multi-dancer Pose Landmarker (tracks up to 4 people, locks onto main dancer in front)
@@ -1299,27 +1393,38 @@ export function MocapStudio({
         const mMirror = videoMirrorRef.current;
 
         if (trackerRef.current && videoTrackerReady) {
-          const { landmarks, expression, muscleConfidence, features, aiPrediction, rawSample } =
-            trackerRef.current.detectVideoFrame(video, now, true, trainedModelRef.current);
-          if (muscleConfidence) setLiveMuscleConf(muscleConfidence);
-          drawDots(mediaOverlayRef.current, video, landmarks, mMirror, expression);
-          drewFace = Boolean(expression);
-          const found = Boolean(expression);
-          if (found !== localFaceLocked) {
-            localFaceLocked = found;
-            setFaceLocked(found);
-          }
-          if (expression) {
-            latestRawRef.current = expression;
-            latestRawSampleRef.current = rawSample ?? null;
-            recordTrainingFeature(features, now);
-            if (aiPrediction) setAiPred(aiPrediction);
-            nextExpr = smoothExpression(
-              latestExprRef.current,
-              expression,
-              neutralRef.current,
-              sensitivityRef.current
-            );
+          try {
+            const { landmarks, expression, muscleConfidence, features, aiPrediction, rawSample, structure } =
+              trackerRef.current.detectVideoFrame(video, now, true, trainedModelRef.current);
+            if (muscleConfidence) setLiveMuscleConf(muscleConfidence);
+            drawDots(mediaOverlayRef.current, video, landmarks, mMirror, expression);
+            drewFace = Boolean(expression);
+            const found = Boolean(expression);
+            if (found !== localFaceLocked) {
+              localFaceLocked = found;
+              setFaceLocked(found);
+            }
+            if (expression) {
+              if (structure) {
+                setLiveHeadPose({
+                  pitch: Math.max(-38, Math.min(38, structure.headPitchDeg * 0.75)),
+                  yaw: Math.max(-52, Math.min(52, (mMirror ? -1 : 1) * structure.headYawDeg * 0.85)),
+                  roll: Math.max(-32, Math.min(32, (mMirror ? 1 : -1) * structure.headRollDeg * 0.7)),
+                });
+              }
+              latestRawRef.current = expression;
+              latestRawSampleRef.current = rawSample ?? null;
+              recordTrainingFeature(features, now);
+              if (aiPrediction) setAiPred(aiPrediction);
+              nextExpr = smoothExpression(
+                latestExprRef.current,
+                expression,
+                neutralRef.current,
+                sensitivityRef.current
+              );
+            }
+          } catch (err) {
+            console.warn('[mocap] video face frame skipped:', err);
           }
         }
         if (whisperTx) {
@@ -1330,33 +1435,37 @@ export function MocapStudio({
         // Run multi-dancer Pose Landmarker locking onto the main dancer in the front
         const poseTracker = poseTrackerRef.current;
         if (poseTracker) {
-          const bPose = poseTracker.detectVideoFrame(
-            video,
-            now,
-            rigRestSnapshotRef.current,
-            mMirror
-          );
-          latestBodyPoseRef.current = bPose;
-          setBodyFraming((prev) => (prev === bPose.framing ? prev : bPose.framing));
-          setVideoPeopleCount((prev) =>
-            prev === (bPose.peopleCount ?? 0) ? prev : (bPose.peopleCount ?? 0)
-          );
-          setLiveBodyPose(Object.keys(bPose.bones).length > 0 ? bPose.bones : null);
-          setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
+          try {
+            const bPose = poseTracker.detectVideoFrame(
+              video,
+              now,
+              rigRestSnapshotRef.current,
+              mMirror
+            );
+            latestBodyPoseRef.current = bPose;
+            setBodyFraming((prev) => (prev === bPose.framing ? prev : bPose.framing));
+            setVideoPeopleCount((prev) =>
+              prev === (bPose.peopleCount ?? 0) ? prev : (bPose.peopleCount ?? 0)
+            );
+            setLiveBodyPose(Object.keys(bPose.bones).length > 0 ? bPose.bones : null);
+            setLivePelvisSway(bPose.framing === 'full' ? bPose.pelvisSway : null);
 
-          const ov = mediaOverlayRef.current;
-          if (ov) {
-            if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
-              ov.width = video.videoWidth;
-              ov.height = video.videoHeight;
-            }
-            const oCtx = ov.getContext('2d');
-            if (oCtx) {
-              if (!drewFace) {
-                oCtx.clearRect(0, 0, ov.width, ov.height);
+            const ov = mediaOverlayRef.current;
+            if (ov) {
+              if (ov.width !== video.videoWidth || ov.height !== video.videoHeight) {
+                ov.width = video.videoWidth;
+                ov.height = video.videoHeight;
               }
-              drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, mMirror);
+              const oCtx = ov.getContext('2d');
+              if (oCtx) {
+                if (!drewFace) {
+                  oCtx.clearRect(0, 0, ov.width, ov.height);
+                }
+                drawPoseFramingOverlay(oCtx, ov.width, ov.height, bPose, mMirror);
+              }
             }
+          } catch (err) {
+            console.warn('[mocap] video pose frame skipped:', err);
           }
         }
 
@@ -2209,8 +2318,27 @@ export function MocapStudio({
   ];
 
   return (
-    <div className="relative h-[calc(100vh-61px)] min-h-[600px] w-full overflow-hidden bg-[#111214]">
-      {/* Hidden file inputs for real Pinoc assets */}
+    <div className="relative h-[calc(100vh-52px)] min-h-[600px] w-full overflow-hidden bg-[#11100f]">
+      {/* Hidden file input synced to permanent project upload storage */}
+      <input
+        ref={fileUploadModelRef}
+        type="file"
+        accept=".glb,.gltf,.fbx,.zip"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          const list = Array.from(e.target.files ?? []);
+          e.target.value = '';
+          if (list.length > 0 && onUploadFiles) {
+            const added = await onUploadFiles(list);
+            if (added.length > 0) {
+              setStageKind('uploaded');
+              chooseUpload(added[0].id);
+            }
+          }
+        }}
+      />
+      {/* Hidden file inputs for legacy .vsplat assets */}
       <input
         ref={fileVSplatInputRef}
         type="file"
@@ -2235,13 +2363,34 @@ export function MocapStudio({
         }}
       />
 
-      {/* REAL PINOC VSPLAT STAGE (@viggle/splat-engine-three) */}
+      {/* 3D MOCAP STAGE — Uploaded GLB/FBX (default, synced with Gallery) or optional .vsplat */}
       <div
         className={`absolute inset-y-0 right-0 transition-[left] duration-200 ${
           compareOpen && activeCompareSession ? 'left-[min(576px,55vw)]' : 'left-0'
         }`}
       >
-        {activeHead && (
+        {stageKind === 'uploaded' ? (
+          <UploadedMocapStage
+            record={activeUploadRecord}
+            liveExpr={liveExpr}
+            headPose={liveHeadPose}
+            bodyPose={liveBodyPose}
+            pelvisSway={livePelvisSway}
+            lighting={stageLighting}
+            showSkeleton={showUploadSkel}
+            cameraMode={cameraMode === 'face' ? 'head' : 'full'}
+            resetSignal={resetSignal}
+            overlayConfig={overlayConfig}
+            redetectSignal={redetectSignal}
+            onUploadClick={() => fileUploadModelRef.current?.click()}
+            onStats={setUploadedStats}
+            onOverlaySourceChange={setOverlaySource}
+            onRigRestReady={(snap) => {
+              rigRestSnapshotRef.current = snap;
+            }}
+          />
+        ) : (
+        activeHead && (
           <VSplatStage
             head={activeHead}
             sample={liveExpr.frame}
@@ -2302,6 +2451,7 @@ export function MocapStudio({
               rigRestSnapshotRef.current = snap;
             }}
           />
+        )
         )}
       </div>
 
@@ -2355,63 +2505,296 @@ export function MocapStudio({
         />
       )}
 
-      {/* TOP-LEFT FLOATING PINOC CAST SWITCHER & ASSET CONTROLS */}
+      {/* TOP-LEFT FLOATING UPLOADED MODEL SWITCHER & STAGE CONTROLS */}
       {!(compareOpen && activeCompareSession) && (
-      <div className="pointer-events-none absolute top-7 left-7 flex flex-col gap-3 max-w-sm">
+      <div className="pointer-events-none absolute top-6 left-6 flex flex-col gap-2.5 max-w-md z-10">
         <div className="pointer-events-auto">
-          <h1 className="font-display text-4xl font-semibold tracking-tight text-[#eceef0] leading-none">
-            {activeHead?.name ?? 'Lotty'}
+          <h1 className="font-display text-3xl font-semibold tracking-tight text-[#f4efe7] leading-none">
+            {stageKind === 'uploaded'
+              ? activeUploadRecord?.name ?? 'Mocap'
+              : activeHead?.name ?? 'Splat Stage'}
           </h1>
-          <p className="text-xs text-[#707784] mt-2">
-            {stageReport.loaded
-              ? `${stageReport.totalBones} bones (${stageReport.facialBones} facial) · ${stageReport.idleLoaded ? `${stageReport.idleChannels}ch idle` : 'no idle clip'}`
-              : 'Pinoc VIGGCHAR vsplat · attach .vsplat to render'}
+          <p className="text-xs text-[#91887c] mt-1.5 tabular-nums">
+            {stageKind === 'uploaded'
+              ? uploadedStats.loaded
+                ? `${uploadedStats.mappedContractBones}/24 contract bones · ${uploadedStats.totalBones} total · ${uploadedStats.morphCount} morphs`
+                : 'Synced with Gallery uploads · pick or upload GLB/FBX'
+              : stageReport.loaded
+                ? `${stageReport.totalBones} bones (${stageReport.facialBones} facial) · ${stageReport.idleLoaded ? `${stageReport.idleChannels}ch idle` : 'no idle clip'}`
+                : 'Optional .vsplat stage · attach binary to render'}
           </p>
+          {(camState === 'active' || videoPlaying || testingFace) && (
+            <p className="text-[10px] text-[#d9b87a] mt-1 tabular-nums">
+              Face J{Math.round(liveExpr.frame.jawOpen * 100)}% · Sm{Math.round(liveExpr.smile * 100)}% · Br{Math.round(liveExpr.frame.browRaise * 100)}% · Bl{Math.round(liveExpr.frame.blink * 100)}%
+              {' · '}
+              Body {liveBodyPose ? `${Object.keys(liveBodyPose).length} bones` : poseStatus === 'loading' ? 'loading' : poseStatus === 'error' ? 'error' : 'idle'}
+              {stageKind === 'uploaded' && overlayConfig.enabled ? ` · Overlay ${overlaySource}` : ''}
+            </p>
+          )}
         </div>
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1">
-          {vsplatCast.map((head) => {
-            const active = head.id === activeHead?.id;
-            const attached = Boolean(vsplatFiles[head.id]);
-            return (
+        {/* Stage Source Toggle (Uploaded 3D synced with Gallery vs optional .vsplat) */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-white/10 bg-[#171512] p-0.5 text-[10px] font-medium">
+            <button
+              type="button"
+              onClick={() => setStageKind('uploaded')}
+              className={`rounded px-2.5 py-1 cursor-pointer ${
+                stageKind === 'uploaded' ? 'bg-[#e09f3e] text-[#14100d]' : 'text-[#9a9185] hover:text-[#f0ebe3]'
+              }`}
+            >
+              Uploaded ({uploads.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStageKind('vsplat')}
+              className={`rounded px-2.5 py-1 cursor-pointer ${
+                stageKind === 'vsplat' ? 'bg-[#2a2520] text-[#f4ede0]' : 'text-[#857d72] hover:text-[#ece6dc]'
+              }`}
+            >
+              .vsplat
+            </button>
+          </div>
+          {stageKind === 'uploaded' && (
+            <>
               <button
-                key={head.id}
                 type="button"
-                onClick={() => setTargetCastId(head.id)}
-                className={`inline-flex items-center gap-1.5 text-xs pb-0.5 transition-colors cursor-pointer whitespace-nowrap border-b ${
-                  active
-                    ? 'border-[#e09f3e] text-[#eceef0] font-medium'
-                    : 'border-transparent text-[#707784] hover:text-[#d4d8df]'
+                onClick={() => fileUploadModelRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-md border border-[#e09f3e]/40 bg-[#e09f3e]/12 px-2.5 py-1 text-[11px] font-medium text-[#f4d08c] hover:bg-[#e09f3e]/22 cursor-pointer"
+              >
+                <Upload className="h-3 w-3" />
+                Upload
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUploadSkel((v) => !v)}
+                className={`rounded-md border px-2 py-1 text-[10px] cursor-pointer ${
+                  showUploadSkel
+                    ? 'border-[#e09f3e]/45 bg-[#2a2219] text-[#f3cb89]'
+                    : 'border-white/10 bg-[#171512] text-[#9b9286]'
                 }`}
               >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    attached ? 'bg-[#6E9B7B]' : 'bg-white/20'
-                  }`}
-                />
-                {head.name}
+                Bones
               </button>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => setOverlayPanelOpen((v) => !v)}
+                className={`rounded-md border px-2 py-1 text-[10px] cursor-pointer ${
+                  overlayPanelOpen || overlayConfig.showGuides
+                    ? 'border-[#e09f3e]/55 bg-[#2a2219] text-[#f3cb89]'
+                    : 'border-white/10 bg-[#171512] text-[#c7beb2] hover:text-[#f0ebe3]'
+                }`}
+              >
+                Overlay
+              </button>
+              <select
+                value={stageLighting}
+                onChange={(e) => setStageLighting(e.target.value as StudioLightingPreset)}
+                className="rounded-md border border-white/10 bg-[#171512] px-2 py-1 text-[10px] text-[#e4dcd0]"
+                aria-label="Mocap lighting"
+              >
+                <option value="THE ROOM">THE ROOM</option>
+                <option value="THE COLD">THE COLD</option>
+                <option value="THE SIGNAL">THE SIGNAL</option>
+              </select>
+            </>
+          )}
         </div>
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 pt-0.5">
-          <button
-            type="button"
-            onClick={() => fileVSplatInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[#eceef0] hover:border-[#e09f3e]/60 hover:text-[#e09f3e] cursor-pointer"
-          >
-            <FileBox className="h-3 w-3" />
-            {vsplatFiles[activeHead?.id ?? ''] ? 'Swap .vsplat' : 'Attach .vsplat'}
-          </button>
-          <button
-            type="button"
-            onClick={() => fileIdleInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[#eceef0] hover:border-[#e09f3e]/60 hover:text-[#e09f3e] cursor-pointer"
-          >
-            <Film className="h-3 w-3" />
-            {idleFile ? 'Swap Idle .glb' : 'standing-idle.glb'}
-          </button>
+        {stageKind === 'uploaded' && overlayPanelOpen && activeUploadRecord && (
+          <div className="pointer-events-auto w-72 rounded-md border border-white/12 bg-[#161411] p-3 text-[10px] text-[#d9d1c5] shadow-xl space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#f2ece2]">
+                Talking Overlay · {overlaySource}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateOverlayCfg({ enabled: !overlayConfig.enabled })}
+                  className={`rounded border px-1.5 py-0.5 cursor-pointer ${
+                    overlayConfig.enabled
+                      ? 'border-[#e09f3e]/50 bg-[#2a2219] text-[#f3cb89]'
+                      : 'border-white/10 bg-[#1e1b18] text-[#8d857a]'
+                  }`}
+                >
+                  {overlayConfig.enabled ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateOverlayCfg({ showGuides: !overlayConfig.showGuides })}
+                  className={`rounded border px-1.5 py-0.5 cursor-pointer ${
+                    overlayConfig.showGuides
+                      ? 'border-[#5eb8e0]/60 bg-[#162229] text-[#9bd6ef]'
+                      : 'border-white/10 bg-[#1e1b18] text-[#8d857a]'
+                  }`}
+                >
+                  Guides
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'clay-cel', label: 'Clay Cel' },
+                  { id: 'ink-cutout', label: 'Ink Cut' },
+                  { id: 'subtle-clay', label: 'Subtle' },
+                ] as { id: FaceOverlayStyle; label: string }[]
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => updateOverlayCfg({ style: s.id })}
+                  className={`rounded border py-1 cursor-pointer ${
+                    overlayConfig.style === s.id
+                      ? 'border-[#e09f3e] bg-[#2a2219] text-[#f4d08c] font-medium'
+                      : 'border-white/10 bg-[#1b1815] text-[#9b9286] hover:text-[#e8e0d5]'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1.5 pt-0.5">
+              {(
+                [
+                  { key: 'mouthOffsetY', label: 'Mouth Y', min: -0.35, max: 0.35, step: 0.01 },
+                  { key: 'mouthOffsetX', label: 'Mouth X', min: -0.25, max: 0.25, step: 0.01 },
+                  { key: 'mouthScale', label: 'Mouth W', min: 0.55, max: 1.75, step: 0.02 },
+                  { key: 'mouthHeightScale', label: 'Mouth H', min: 0.6, max: 1.6, step: 0.02 },
+                  { key: 'maskStrength', label: 'Skin Mask', min: 0, max: 1, step: 0.05 },
+                  { key: 'eyeOffsetY', label: 'Eye Y', min: -0.25, max: 0.25, step: 0.01 },
+                  { key: 'eyeSpread', label: 'Eye Span', min: 0.65, max: 1.45, step: 0.02 },
+                  { key: 'eyeScale', label: 'Eye Size', min: 0.6, max: 1.6, step: 0.02 },
+                ] as const
+              ).map((row) => (
+                <label key={row.key} className="grid grid-cols-[62px_1fr_34px] items-center gap-2">
+                  <span className="text-[#9e9589]">{row.label}</span>
+                  <input
+                    type="range"
+                    min={row.min}
+                    max={row.max}
+                    step={row.step}
+                    value={overlayConfig[row.key]}
+                    onChange={(e) => updateOverlayCfg({ [row.key]: Number(e.target.value) })}
+                    className="h-1 accent-[#e09f3e] cursor-pointer"
+                  />
+                  <span className="text-right tabular-nums text-[#bdb4a7]">
+                    {overlayConfig[row.key].toFixed(2)}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-white/8">
+              <button
+                type="button"
+                onClick={() => updateOverlayCfg({ blinkEnabled: !overlayConfig.blinkEnabled })}
+                className={`rounded border px-2 py-1 cursor-pointer ${
+                  overlayConfig.blinkEnabled
+                    ? 'border-[#6e9b7b]/50 bg-[#18221b] text-[#a7cfb1]'
+                    : 'border-white/10 bg-[#1b1815] text-[#8d857a]'
+                }`}
+              >
+                Lids {overlayConfig.blinkEnabled ? 'On' : 'Off'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRedetectSignal((n) => n + 1)}
+                className="rounded border border-[#e09f3e]/40 bg-[#2a2219] px-2 py-1 text-[#f3cb89] hover:bg-[#362b1f] cursor-pointer"
+              >
+                Re-detect
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearFaceOverlayConfig(overlayModelKey);
+                  setOverlayConfig({ ...DEFAULT_FACE_OVERLAY_CONFIG });
+                }}
+                className="rounded border border-white/10 bg-[#1b1815] px-2 py-1 text-[#9b9286] hover:text-[#ece6dc] cursor-pointer"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stageKind === 'uploaded' ? (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 pt-0.5 max-h-24 overflow-y-auto">
+            {uploads.length === 0 ? (
+              <span className="text-[11px] text-[#7c7469]">
+                Gallery is empty — upload a GLB/FBX/ZIP above.
+              </span>
+            ) : (
+              uploads.map((u) => {
+                const active = u.id === activeUploadRecord?.id;
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => chooseUpload(u.id)}
+                    className={`rounded-md border px-2.5 py-1 text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-[#e09f3e]/70 bg-[#2a2219] text-[#f5efe6] font-medium'
+                        : 'border-white/10 bg-[#171512] text-[#a79e92] hover:text-[#f0ebe3]'
+                    }`}
+                  >
+                    {u.name}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="pointer-events-auto flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1">
+              {vsplatCast.map((head) => {
+                const active = head.id === activeHead?.id;
+                const attached = Boolean(vsplatFiles[head.id]);
+                return (
+                  <button
+                    key={head.id}
+                    type="button"
+                    onClick={() => setTargetCastId(head.id)}
+                    className={`inline-flex items-center gap-1.5 text-xs pb-0.5 transition-colors cursor-pointer whitespace-nowrap border-b ${
+                      active
+                        ? 'border-[#e09f3e] text-[#eceef0] font-medium'
+                        : 'border-transparent text-[#707784] hover:text-[#d4d8df]'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        attached ? 'bg-[#6E9B7B]' : 'bg-white/20'
+                      }`}
+                    />
+                    {head.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => fileVSplatInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[#eceef0] hover:border-[#e09f3e]/60 hover:text-[#e09f3e] cursor-pointer"
+              >
+                <FileBox className="h-3 w-3" />
+                {vsplatFiles[activeHead?.id ?? ''] ? 'Swap .vsplat' : 'Attach .vsplat'}
+              </button>
+              <button
+                type="button"
+                onClick={() => fileIdleInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[#eceef0] hover:border-[#e09f3e]/60 hover:text-[#e09f3e] cursor-pointer"
+              >
+                <Film className="h-3 w-3" />
+                {idleFile ? 'Swap Idle .glb' : 'standing-idle.glb'}
+              </button>
+            </div>
+          </>
+        )}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2.5">
           {compareSessions.length > 0 && (
             <button
               type="button"

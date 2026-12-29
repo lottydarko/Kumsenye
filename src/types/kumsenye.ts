@@ -345,4 +345,81 @@ export interface CheckResult {
   evidence: string;
 }
 
-export type WorkspaceTab = 'home' | 'viewer' | 'timeline' | 'mocap' | 'brain' | 'brain-panel' | 'oral' | 'heads' | 'rigs' | 'proof';
+export type StudioLightingPreset = 'THE COLD' | 'THE ROOM' | 'THE SIGNAL';
+export type StudioSetId = 'terrarium-dome' | 'koalas' | 'tunnel' | 'city-kit';
+
+export interface StageCameraShot {
+  id: string;
+  name: string;
+  framing: string;
+  startFrame: number;
+  durationFrames: number;
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+  lighting: StudioLightingPreset;
+  setId: StudioSetId;
+}
+
+export type StudioAssetCategory = 'characters' | 'props' | 'sets' | 'city';
+
+export interface FaceExpressionState {
+  jawOpen: number;
+  smile: number;
+  frown: number;
+  browRaise: number;
+  browFurrow: number;
+  blink: number;
+  squint: number;
+  cheekPuff: number;
+  headPitch?: number;
+  headYaw?: number;
+  headRoll?: number;
+}
+
+export interface UploadedModelRecord {
+  id: string;
+  name: string;
+  originalFileName: string;
+  category: StudioAssetCategory;
+  format: 'glb' | 'gltf' | 'fbx';
+  sizeBytes: number;
+  uploadedAt: string;
+  thumbnailDataUrl?: string | null;
+  boneCount?: number;
+  morphCount?: number;
+  animationNames?: string[];
+  notes?: string;
+  hasMissingTextures?: boolean;
+  hasServerCopy?: boolean;
+  /** Optional embedded auxiliary files (textures/.bin) for unzipped .gltf uploads */
+  extraFilesCount?: number;
+}
+
+export interface StudioAssetItem {
+  id: string;
+  name: string;
+  category: StudioAssetCategory;
+  format: 'glb' | 'gltf' | 'fbx' | 'vsplat' | 'procedural';
+  url?: string;
+  downloadUrl?: string;
+  sizeBytes?: number;
+  relPath?: string;
+  hasMissingTextures?: boolean;
+  sourceNote: string;
+  proceduralSetId?: StudioSetId;
+  localFile?: File;
+  uploadedId?: string;
+  thumbnailDataUrl?: string | null;
+}
+
+export type WorkspaceTab =
+  | 'gallery'
+  | 'rigging'
+  | 'face'
+  | 'mocap'
+  | 'stage'
+  | 'timeline'
+  | 'oral'
+  | 'heads';
+
